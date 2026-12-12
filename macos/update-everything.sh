@@ -1031,7 +1031,7 @@ update_nix() {
 # installed through a package manager is left to that manager. Any other copy
 # updates itself: as the caller when the caller can write the file and its
 # directory, or, for Composer and WP-CLI only, through sudo or doas when root
-# owns both and the caller can write neither. A copy that is neither is
+# owns the file and every directory above it and the caller can write none. A copy that is neither is
 # reported as failed, never run with administrator rights.
 
 # Print the absolute path of a command on PATH. Kept apart from have_command
@@ -1098,16 +1098,27 @@ owned_by_root_and_not_world_writable() {
     [[ -n "$(run_system_command find "$1" -maxdepth 0 -user 0 ! -perm -0002 -print 2>/dev/null)" ]]
 }
 
-# Root owns the file and its directory and the caller can write neither, so
-# running the file with administrator rights runs nothing the caller could
+# Root owns the resolved path and every directory above it, and the caller
+# can write none of them. Checking the whole chain matters: a root-owned file
+# under a directory the caller can rename could be swapped out, with its whole
+# subtree, before it runs with administrator rights.
+root_controls_path() {
+    local path="$1"
+
+    while :; do
+        if [[ -w "$path" ]] || ! owned_by_root_and_not_world_writable "$path"; then
+            return 1
+        fi
+        [[ "$path" == / ]] && return 0
+        path="${path%/*}"
+        path="${path:-/}"
+    done
+}
+
+# Running the file with administrator rights runs nothing the caller could
 # have changed.
 tool_is_root_owned() {
-    local directory="${1%/*}"
-
-    directory="${directory:-/}"
-    [[ ! -w "$1" && ! -w "$directory" ]] &&
-    owned_by_root_and_not_world_writable "$1" &&
-    owned_by_root_and_not_world_writable "$directory"
+    root_controls_path "$1"
 }
 
 # report_unupdatable_tool label path [elevate]
@@ -1119,7 +1130,7 @@ report_unupdatable_tool() {
     directory="${directory:-/}"
     if [[ "${3:-}" != elevate ]]; then
         error "$label at $path was not updated: you cannot write to it and its directory, and it is never run with administrator rights."
-    elif [[ ! -w "$directory" ]] && owned_by_root_and_not_world_writable "$directory"; then
+    elif root_controls_path "$directory"; then
         error "$label at $path was not updated: you cannot replace it, and it is not owned by root with only root able to write it, so it is not run with administrator rights either. To let this script update it through sudo, run: sudo chown 0:0 $path && sudo chmod go-w $path"
     else
         error "$label at $path was not updated: you cannot write to it and its directory, and they are not both owned by root, so it is not run with administrator rights either."

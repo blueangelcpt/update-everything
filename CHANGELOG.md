@@ -14,8 +14,8 @@ All notable changes are documented here. The project uses one repository-wide
   its usual install locations. A copy installed through a package manager is
   left to that manager. Any other copy updates itself as the caller when the
   caller can write it, or, for Composer and WP-CLI only, through `sudo` or
-  `doas` when root owns the file and its directory and the caller can write
-  neither. Elevated runs get only the trusted system `PATH`, so a root-owned
+  `doas` when root owns the file and every directory above it and the caller
+  can write none of them. Elevated runs get only the trusted system `PATH`, so a root-owned
   phar never runs a PHP the caller could change. Any other copy is reported as
   failed rather than run as root. `--skip-self-updating-tools` skips all four.
 - Open every run with the Update Everything start-up banner: the

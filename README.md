@@ -504,8 +504,9 @@ Each tool is updated according to how it was installed:
   MacPorts, or the distribution's own packages) is left to that manager and
   listed as skipped.
 - A copy whose file and directory you can write updates itself as you.
-- A Composer or WP-CLI installed for all users, where root owns the file and its
-  directory and you can write neither, updates through `sudo` or `doas`. It runs
+- A Composer or WP-CLI installed for all users, where root owns the file and
+  every directory above it and you can write none of them, updates through
+  `sudo` or `doas`. It runs
   with `COMPOSER_ALLOW_SUPERUSER=1` or `--allow-root`, and with `PATH` limited
   to the trusted system directories, so PHP must be installed there.
 - Any other copy is reported as failed and is never run with administrator

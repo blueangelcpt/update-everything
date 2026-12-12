@@ -23,7 +23,10 @@ HOME=/nonexistent/update-everything-tests/home
 # Create a temporary root, removed when the test's subshell exits, holding an
 # empty local prefix and home directory, and point the script at them.
 make_fake_tool_root() {
+    # Resolved, because macOS reaches its temporary directory through a link
+    # and the script reports resolved paths.
     FAKE_ROOT="$(mktemp -d)" || return 1
+    FAKE_ROOT="$(cd -P "$FAKE_ROOT" && pwd)" || return 1
     # Expanded now on purpose: the directory is fixed for this subshell.
     # shellcheck disable=SC2064
     trap "rm -rf '$FAKE_ROOT'" EXIT
@@ -104,6 +107,17 @@ test_ownership_checks_use_the_real_file_system() {
     # macOS system, and the suite never runs as root.
     env_path="$(resolve_path "$(find_system_command env)")" || return 1
     tool_is_root_owned "$env_path" || return 1
+
+    # A root-owned file in a root-owned directory is still refused when a
+    # directory further up can be renamed by the caller.
+    chmod a-w "$LOCAL_PREFIX/bin/codex" "$LOCAL_PREFIX/bin" || return 1
+    owned_by_root_and_not_world_writable() { return 0; }
+    if tool_is_root_owned "$LOCAL_PREFIX/bin/codex"; then
+        chmod u+w "$LOCAL_PREFIX/bin"
+        fail 'a tool below a directory the caller can write was treated as root-owned'
+        return 1
+    fi
+    chmod u+w "$LOCAL_PREFIX/bin"
     if tool_is_writable "$env_path"; then
         fail "$env_path was treated as writable by the caller"
         return 1
@@ -207,8 +221,8 @@ test_tools_neither_writable_nor_root_owned_fail() {
     make_fake_tool "$LOCAL_PREFIX/bin/wp" || return 1
     tool_is_writable() { return 1; }
     tool_is_root_owned() { return 1; }
-    # A root-owned directory gets the chown hint.
-    owned_by_root_and_not_world_writable() { [[ "$1" == "$LOCAL_PREFIX/bin" ]]; }
+    # A directory root controls all the way up gets the chown hint.
+    root_controls_path() { [[ "$1" == "$LOCAL_PREFIX/bin" ]]; }
     chmod a-w "$LOCAL_PREFIX/bin" || return 1
     reset_task_lists; DRY_RUN=1
 
