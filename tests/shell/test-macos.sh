@@ -22,6 +22,7 @@ APPLE_SILICON_HOMEBREW_PREFIX=/nonexistent/update-everything-tests/homebrew
 
 set_fake_homebrew_prefix() {
     APPLE_SILICON_HOMEBREW_PREFIX="$1"
+    HOMEBREW_PREFIX_IN_USE="$1"
 }
 
 test_help_version_and_invalid_options() {
@@ -540,24 +541,53 @@ test_homebrew_found_off_path_on_both_architectures() {
 }
 
 test_macos_tool_package_managers() {
-    local path expected actual
+    local in_use path expected actual
     APPLE_SILICON_HOMEBREW_PREFIX=/opt/homebrew
     LOCAL_PREFIX=/usr/local
     MACPORTS_PREFIX=/opt/local
-    while IFS='|' read -r path expected; do
+    # Each row names the Homebrew in use. An Intel Homebrew left in /usr/local
+    # on an Apple silicon Mac is not the one in use, so its files are not
+    # treated as managed.
+    while IFS='|' read -r in_use path expected; do
+        HOMEBREW_PREFIX_IN_USE="$in_use"
         actual="$(tool_package_manager "$path")" || actual=none
         assert_equal "$expected" "$actual" || return 1
     done <<'EOF_PATHS'
-/opt/homebrew/Cellar/composer/2.8/bin/composer|Homebrew
-/opt/homebrew/Caskroom/flutter/3.27/flutter/bin/flutter|Homebrew
-/usr/local/Cellar/wp-cli/2.11/bin/wp|Homebrew
-/usr/local/Caskroom/codex/0.147/codex|Homebrew
-/opt/local/bin/composer|MacPorts
-/nix/store/abc-composer/bin/composer|Nix
-/usr/local/bin/composer|none
-/Users/someone/.local/bin/codex|none
-/Users/someone/development/flutter/bin/flutter|none
+/opt/homebrew|/opt/homebrew/Cellar/composer/2.8/bin/composer|Homebrew
+/opt/homebrew|/opt/homebrew/Caskroom/flutter/3.27/flutter/bin/flutter|Homebrew
+/opt/homebrew|/usr/local/Caskroom/flutter/3.27/flutter/bin/flutter|none
+/opt/homebrew|/usr/local/Cellar/wp-cli/2.11/bin/wp|none
+/usr/local|/usr/local/Cellar/wp-cli/2.11/bin/wp|Homebrew
+/usr/local|/usr/local/Caskroom/codex/0.147/codex|Homebrew
+/usr/local|/usr/local/bin/composer|none
+/usr/local|/opt/homebrew/Cellar/composer/2.8/bin/composer|none
+|/opt/homebrew/Cellar/composer/2.8/bin/composer|none
+/opt/homebrew|/opt/local/bin/composer|MacPorts
+/opt/homebrew|/nix/store/abc-composer/bin/composer|Nix
+/opt/homebrew|/Users/someone/.local/bin/codex|none
+/opt/homebrew|/Users/someone/development/flutter/bin/flutter|none
 EOF_PATHS
+}
+
+test_second_homebrew_is_named_in_the_summary() {
+    make_fake_tool_root || return 1
+    APPLE_SILICON_HOMEBREW_PREFIX="$FAKE_ROOT/homebrew"
+    make_fake_tool "$APPLE_SILICON_HOMEBREW_PREFIX/bin/brew" || return 1
+    HOMEBREW_PREFIX_IN_USE="$APPLE_SILICON_HOMEBREW_PREFIX"
+    HELD_BACK=()
+
+    note_unused_homebrew 2>/dev/null
+    assert_equal 0 "${#HELD_BACK[@]}" || return 1
+
+    make_fake_tool "$LOCAL_PREFIX/bin/brew" || return 1
+    note_unused_homebrew 2>/dev/null
+    assert_equal 1 "${#HELD_BACK[@]}" || return 1
+    assert_contains "${HELD_BACK[0]}" "Homebrew at $LOCAL_PREFIX: a second installation, not updated" || return 1
+
+    # With no Homebrew in use there is nothing to compare against.
+    HOMEBREW_PREFIX_IN_USE=""; HELD_BACK=()
+    note_unused_homebrew 2>/dev/null
+    assert_equal 0 "${#HELD_BACK[@]}"
 }
 
 test_skip_self_updating_tools_option() {
@@ -625,6 +655,7 @@ run_test 'SIGTERM prints the summary and exits 143' test_sigterm_prints_summary_
 run_test 'start-up banner forms, alignment and colour' test_start_up_banner
 run_test 'Homebrew is found off PATH on Apple silicon and Intel' test_homebrew_found_off_path_on_both_architectures
 run_test 'macOS tools are attributed to their package manager' test_macos_tool_package_managers
+run_test 'a second, unused Homebrew is named in the summary' test_second_homebrew_is_named_in_the_summary
 run_test '--skip-self-updating-tools skips the tools' test_skip_self_updating_tools_option
 run_self_updating_tool_tests
 

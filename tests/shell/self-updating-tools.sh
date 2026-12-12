@@ -19,6 +19,7 @@ eval "original_$(declare -f lookup_on_path)"
 lookup_on_path() { return 1; }
 LOCAL_PREFIX=/nonexistent/update-everything-tests/local
 HOME=/nonexistent/update-everything-tests/home
+unset ANDROID_HOME ANDROID_SDK_ROOT CARGO_HOME
 
 # Create a temporary root, removed when the test's subshell exits, holding an
 # empty local prefix and home directory, and point the script at them.
@@ -129,19 +130,23 @@ test_writable_tools_update_themselves_as_the_caller() {
     make_fake_tool "$LOCAL_PREFIX/bin/composer" || return 1
     make_fake_tool "$HOME/.local/bin/wp" || return 1
     make_fake_tool "$HOME/.local/bin/codex" || return 1
+    make_fake_tool "$HOME/.local/bin/claude" || return 1
+    make_fake_tool "$HOME/.cargo/bin/rustup" || return 1
     make_fake_tool "$HOME/develop/flutter/bin/flutter" || return 1
     reset_task_lists; DRY_RUN=1
 
     run_self_updating_tools > "$FAKE_ROOT/out" 2>&1
     assert_contains "$(cat "$FAKE_ROOT/out")" "$(printf '%q' "$LOCAL_PREFIX/bin/composer") self-update --no-interaction" || return 1
+    assert_contains "$(cat "$FAKE_ROOT/out")" "$(printf '%q' "$HOME/.local/bin/claude") update" || return 1
+    assert_contains "$(cat "$FAKE_ROOT/out")" "$(printf '%q' "$HOME/.cargo/bin/rustup") update"$'\n' || return 1
     assert_contains "$(cat "$FAKE_ROOT/out")" "$(printf '%q' "$HOME/.local/bin/wp") cli update --yes" || return 1
     assert_contains "$(cat "$FAKE_ROOT/out")" "$(printf '%q' "$HOME/.local/bin/codex") update" || return 1
     assert_contains "$(cat "$FAKE_ROOT/out")" "$(printf '%q' "$HOME/develop/flutter/bin/flutter") upgrade" || return 1
     assert_not_contains "$(cat "$FAKE_ROOT/out")" 'sudo' || return 1
     assert_not_contains "$(cat "$FAKE_ROOT/out")" '--allow-root' || return 1
-    assert_equal 'Composer|WP-CLI|Codex CLI|Flutter' "$(IFS='|'; printf '%s' "${PLANNED[*]}")" || return 1
+    assert_equal 'Composer|WP-CLI|Codex CLI|Claude Code|Rust toolchains (rustup)|Flutter' "$(IFS='|'; printf '%s' "${PLANNED[*]}")" || return 1
     assert_equal 0 "${#FAILED[@]}" || return 1
-    assert_equal 0 "${#SKIPPED[@]}"
+    assert_equal 'Android SDK packages' "$(IFS='|'; printf '%s' "${SKIPPED[*]}")"
 }
 
 test_absent_tools_are_recorded_as_skipped() {
@@ -149,7 +154,7 @@ test_absent_tools_are_recorded_as_skipped() {
     reset_task_lists; DRY_RUN=1
 
     run_self_updating_tools > "$FAKE_ROOT/out" 2>&1
-    assert_equal 'Composer|WP-CLI|Codex CLI|Flutter' "$(IFS='|'; printf '%s' "${SKIPPED[*]}")" || return 1
+    assert_equal 'Composer|WP-CLI|Codex CLI|Claude Code|Rust toolchains (rustup)|Flutter|Android SDK packages' "$(IFS='|'; printf '%s' "${SKIPPED[*]}")" || return 1
     assert_equal 0 "${#PLANNED[@]}"
 }
 
@@ -164,6 +169,27 @@ test_tools_from_homebrew_are_left_to_it() {
     run_self_updating_tools > "$FAKE_ROOT/out" 2>&1
     assert_not_contains "$(cat "$FAKE_ROOT/out")" 'self-update' || return 1
     assert_contains "${SKIPPED[0]}" 'Composer (installed with Homebrew, which updates it)'
+}
+
+test_a_cask_linking_its_files_elsewhere_is_left_to_homebrew() {
+    make_fake_tool_root || return 1
+    # The Flutter cask's layout: bin/flutter links into the Caskroom, whose
+    # flutter directory is itself a link to the SDK in share/.
+    set_fake_homebrew_prefix "$FAKE_ROOT/homebrew"
+    make_fake_tool "$FAKE_ROOT/homebrew/share/flutter/bin/flutter" || return 1
+    mkdir -p "$FAKE_ROOT/homebrew/Caskroom/flutter/1" "$FAKE_ROOT/homebrew/bin" || return 1
+    ln -s "$FAKE_ROOT/homebrew/share/flutter" "$FAKE_ROOT/homebrew/Caskroom/flutter/1/flutter" || return 1
+    ln -s ../Caskroom/flutter/1/flutter/bin/flutter "$FAKE_ROOT/homebrew/bin/flutter" || return 1
+    # Outside the prefix the share directory stands for any location that is
+    # not Homebrew's own, as /usr/local/share is on an Intel Mac.
+    mv "$FAKE_ROOT/homebrew/share" "$FAKE_ROOT/share" || return 1
+    ln -sfn "$FAKE_ROOT/share/flutter" "$FAKE_ROOT/homebrew/Caskroom/flutter/1/flutter" || return 1
+    lookup_on_path() { [[ "$1" == flutter ]] && printf '%s\n' "$FAKE_ROOT/homebrew/bin/flutter"; }
+    reset_task_lists; DRY_RUN=1
+
+    run_self_updating_tool Flutter flutter update_flutter > "$FAKE_ROOT/out" 2>&1
+    assert_not_contains "$(cat "$FAKE_ROOT/out")" 'upgrade' || return 1
+    assert_equal 'Flutter (installed with Homebrew, which updates it)' "${SKIPPED[0]}"
 }
 
 # Elevation is decided by the file system; these stand-ins put the tools in the
@@ -204,6 +230,7 @@ test_codex_and_flutter_are_never_elevated() {
     local output
     make_fake_tool_root || return 1
     make_fake_tool "$HOME/.local/bin/codex" || return 1
+    make_fake_tool "$HOME/.local/bin/claude" || return 1
     make_fake_tool "$HOME/develop/flutter/bin/flutter" || return 1
     mock_root_owned_tools
     reset_task_lists; DRY_RUN=1
@@ -212,7 +239,110 @@ test_codex_and_flutter_are_never_elevated() {
     output="$(cat "$FAKE_ROOT/out")"
     assert_not_contains "$output" 'sudo' || return 1
     assert_contains "$output" 'is never run with administrator rights' || return 1
-    assert_equal 'Codex CLI (exit 1)|Flutter (exit 1)' "$(IFS='|'; printf '%s' "${FAILED[*]}")"
+    assert_equal 'Codex CLI (exit 1)|Claude Code (exit 1)|Flutter (exit 1)' "$(IFS='|'; printf '%s' "${FAILED[*]}")"
+}
+
+test_rustup_updates_toolchains_however_it_was_installed() {
+    local output
+    make_fake_tool_root || return 1
+    reset_task_lists; DRY_RUN=1
+
+    # A rustup the caller owns updates itself and the toolchains.
+    make_fake_tool "$HOME/.cargo/bin/rustup" || return 1
+    run_found_tool include-managed Rust rustup update_rustup "$HOME/.cargo/bin/rustup" > "$FAKE_ROOT/out" 2>&1
+    output="$(cat "$FAKE_ROOT/out")"
+    assert_contains "$output" "$(printf '%q' "$HOME/.cargo/bin/rustup") update"$'\n' || return 1
+    assert_not_contains "$output" '--no-self-update' || return 1
+
+    # One a package manager installed leaves rustup itself to that manager.
+    rm -rf "$HOME/.cargo"
+    set_fake_homebrew_prefix "$FAKE_ROOT/homebrew"
+    make_fake_tool "$FAKE_ROOT/homebrew/bin/rustup" || return 1
+    run_found_tool include-managed Rust rustup update_rustup "$FAKE_ROOT/homebrew/bin/rustup" > "$FAKE_ROOT/out" 2>&1
+    assert_contains "$(cat "$FAKE_ROOT/out")" "$(printf '%q' "$FAKE_ROOT/homebrew/bin/rustup") update --no-self-update" || return 1
+
+    # So does one the caller cannot write; it is never elevated.
+    tool_is_writable() { return 1; }
+    make_fake_tool "$LOCAL_PREFIX/bin/rustup" || return 1
+    run_found_tool include-managed Rust rustup update_rustup "$LOCAL_PREFIX/bin/rustup" > "$FAKE_ROOT/out" 2>&1
+    output="$(cat "$FAKE_ROOT/out")"
+    assert_contains "$output" "$(printf '%q' "$LOCAL_PREFIX/bin/rustup") update --no-self-update" || return 1
+    assert_not_contains "$output" 'sudo' || return 1
+    assert_equal 'Rust|Rust|Rust' "$(IFS='|'; printf '%s' "${PLANNED[*]}")"
+}
+
+# make_fake_sdk directory [with-sdkmanager]
+make_fake_sdk() {
+    mkdir -p "$1/platform-tools" || return 1
+    if [[ -n "${2:-}" ]]; then
+        make_fake_tool "$1/cmdline-tools/latest/bin/sdkmanager" || return 1
+    fi
+}
+
+test_android_sdk_directories_are_updated_once_each() {
+    local output own
+    make_fake_tool_root || return 1
+    reset_task_lists; DRY_RUN=1
+    make_fake_sdk "$FAKE_ROOT/sdk one" own || return 1
+    make_fake_sdk "$FAKE_ROOT/sdk two" || return 1
+    # A directory holding only the command-line tools has nothing to update.
+    mkdir -p "$FAKE_ROOT/tools only/cmdline-tools/latest/bin" || return 1
+    ln -s "$FAKE_ROOT/sdk one" "$FAKE_ROOT/sdk link" || return 1
+    make_fake_tool "$FAKE_ROOT/path/sdkmanager" || return 1
+    lookup_on_path() { [[ "$1" == sdkmanager ]] && printf '%s\n' "$FAKE_ROOT/path/sdkmanager"; }
+
+    run_android_sdk_updates "" "$FAKE_ROOT/sdk one" "$FAKE_ROOT/sdk link" \
+        "$FAKE_ROOT/tools only" "$FAKE_ROOT/missing" "$FAKE_ROOT/sdk two" > "$FAKE_ROOT/out" 2>&1
+    output="$(cat "$FAKE_ROOT/out")"
+    own="$FAKE_ROOT/sdk one/cmdline-tools/latest/bin/sdkmanager"
+    # Each SDK uses its own sdkmanager where it has one, and the one on PATH
+    # otherwise; a link to an SDK already seen is not updated twice.
+    assert_contains "$output" "$(printf '%q' "$own") $(printf '%q' "--sdk_root=$FAKE_ROOT/sdk one") --update" || return 1
+    assert_contains "$output" "$(printf '%q' "$FAKE_ROOT/path/sdkmanager") $(printf '%q' "--sdk_root=$FAKE_ROOT/sdk two") --update" || return 1
+    assert_equal "Android SDK packages ($FAKE_ROOT/sdk one)|Android SDK packages ($FAKE_ROOT/sdk two)" \
+        "$(IFS='|'; printf '%s' "${PLANNED[*]}")" || return 1
+    assert_equal 0 "${#SKIPPED[@]}" || return 1
+
+    # No sdkmanager anywhere fails that SDK rather than skipping it silently.
+    lookup_on_path() { return 1; }
+    reset_task_lists
+    run_android_sdk_updates "$FAKE_ROOT/sdk two" > "$FAKE_ROOT/out" 2>&1
+    assert_contains "$(cat "$FAKE_ROOT/out")" 'no sdkmanager was found' || return 1
+    assert_equal 1 "${#FAILED[@]}" || return 1
+
+    # An SDK the caller cannot write is never updated with administrator rights.
+    reset_task_lists
+    chmod a-w "$FAKE_ROOT/sdk one" || return 1
+    run_android_sdk_updates "$FAKE_ROOT/sdk one" > "$FAKE_ROOT/out" 2>&1
+    chmod u+w "$FAKE_ROOT/sdk one"
+    output="$(cat "$FAKE_ROOT/out")"
+    assert_contains "$output" 'is never updated with administrator rights' || return 1
+    assert_not_contains "$output" '--update' || return 1
+
+    reset_task_lists
+    run_android_sdk_updates "" "$FAKE_ROOT/tools only" > "$FAKE_ROOT/out" 2>&1
+    assert_equal 'Android SDK packages' "$(IFS='|'; printf '%s' "${SKIPPED[*]}")"
+}
+
+test_homebrew_prefix_in_use_is_read_from_brew() {
+    make_fake_tool_root || return 1
+    # Intel and Linux: bin/brew links to Homebrew/bin/brew.
+    make_fake_tool "$FAKE_ROOT/intel/Homebrew/bin/brew" || return 1
+    mkdir -p "$FAKE_ROOT/intel/bin" || return 1
+    ln -s ../Homebrew/bin/brew "$FAKE_ROOT/intel/bin/brew" || return 1
+    set_homebrew_prefix_in_use "$FAKE_ROOT/intel/bin/brew"
+    assert_equal "$FAKE_ROOT/intel" "$HOMEBREW_PREFIX_IN_USE" || return 1
+
+    # Apple silicon: the prefix is the repository, and bin/brew is a file.
+    make_fake_tool "$FAKE_ROOT/silicon/bin/brew" || return 1
+    set_homebrew_prefix_in_use "$FAKE_ROOT/silicon/bin/brew"
+    assert_equal "$FAKE_ROOT/silicon" "$HOMEBREW_PREFIX_IN_USE" || return 1
+
+    homebrew_owns "$FAKE_ROOT/silicon/Cellar/x/1/bin/x" || return 1
+    if homebrew_owns "$FAKE_ROOT/intel/Cellar/x/1/bin/x"; then
+        fail 'a file of a Homebrew not in use was treated as managed'
+        return 1
+    fi
 }
 
 test_tools_neither_writable_nor_root_owned_fail() {
@@ -243,4 +373,8 @@ run_self_updating_tool_tests() {
     run_test 'root-owned Composer and WP-CLI update through sudo' test_root_owned_php_tools_update_through_sudo
     run_test 'Codex CLI and Flutter are never elevated' test_codex_and_flutter_are_never_elevated
     run_test 'a tool neither writable nor root-owned fails' test_tools_neither_writable_nor_root_owned_fail
+    run_test 'a cask that links its files elsewhere is left to Homebrew' test_a_cask_linking_its_files_elsewhere_is_left_to_homebrew
+    run_test 'rustup updates toolchains however it was installed' test_rustup_updates_toolchains_however_it_was_installed
+    run_test 'each Android SDK directory is updated once' test_android_sdk_directories_are_updated_once_each
+    run_test 'the Homebrew in use is read from brew' test_homebrew_prefix_in_use_is_read_from_brew
 }

@@ -13,7 +13,8 @@
 #   Snap, Flatpak, and Homebrew on Linux.
 #
 # Supported self-updating tools:
-#   Composer, WP-CLI, Codex CLI, and Flutter, through their own updaters.
+#   Composer, WP-CLI, Codex CLI, Claude Code, Flutter, Rust toolchains through
+#   rustup, and Android SDK packages through sdkmanager.
 #
 # This script intentionally does not update project or language dependencies
 # such as a project's Composer packages, npm project packages, pip
@@ -47,6 +48,9 @@ PRIVILEGE_TOOL=""
 LINUXBREW_PREFIX="/home/linuxbrew/.linuxbrew"
 LOCAL_PREFIX="/usr/local"
 BREW_COMMAND="brew"
+# The prefix of the Homebrew that find_homebrew chose, or empty when there is
+# none. Only that Homebrew's files count as managed by Homebrew.
+HOMEBREW_PREFIX_IN_USE=""
 
 # The task that run_task is executing, and the signal that stopped the run, so
 # that an interrupted run can still say what had finished.
@@ -73,8 +77,9 @@ Options:
                            root-owned Composer or WP-CLI still ask for sudo
                            or doas when they reach a step that needs it.
   --skip-self-updating-tools
-                           Do not update Composer, WP-CLI, Codex CLI, or
-                           Flutter.
+                           Do not update Composer, WP-CLI, Codex CLI, Claude
+                           Code, Flutter, Rust toolchains, or Android SDK
+                           packages.
   --no-cleanup             Do not remove unused dependencies or cached packages.
   --include-phased-updates Install APT updates that are still being phased in.
                            Phasing is a distribution safety mechanism, so these
@@ -721,6 +726,36 @@ update_flatpak() {
     return "$status"
 }
 
+# set_homebrew_prefix_in_use brew-path
+# The Homebrew prefix is the directory above bin/brew, where an Intel or Linux
+# installation links bin/brew to <prefix>/Homebrew/bin/brew.
+set_homebrew_prefix_in_use() {
+    local resolved
+
+    resolved="$(resolve_path "$1")" || resolved="$1"
+    case "$resolved" in
+        */Homebrew/bin/brew) HOMEBREW_PREFIX_IN_USE="${resolved%/Homebrew/bin/brew}" ;;
+        */bin/brew)          HOMEBREW_PREFIX_IN_USE="${resolved%/bin/brew}" ;;
+        *)                   HOMEBREW_PREFIX_IN_USE="" ;;
+    esac
+}
+
+# The resolved path belongs to the Homebrew this script runs. In /usr/local,
+# which Homebrew shares with other software, only its own directories count.
+# A second, unused Homebrew's files therefore count as unmanaged.
+homebrew_owns() {
+    local prefix="$HOMEBREW_PREFIX_IN_USE"
+
+    [[ -n "$prefix" ]] || return 1
+    if [[ "$prefix" == "$LOCAL_PREFIX" ]]; then
+        case "$1" in
+            "$prefix"/Cellar/*|"$prefix"/Caskroom/*|"$prefix"/Homebrew/*) return 0 ;;
+        esac
+        return 1
+    fi
+    [[ "$1" == "$prefix"/* ]]
+}
+
 # Find Homebrew on PATH, or else at its shared prefix or the older per-user
 # ~/.linuxbrew prefix, and set BREW_COMMAND. brew sets up its own environment
 # when run by its full path, so its shellenv is not needed. The script never
@@ -728,8 +763,14 @@ update_flatpak() {
 find_homebrew() {
     local candidate
 
+    local on_path
+
+    HOMEBREW_PREFIX_IN_USE=""
     if have_command brew; then
         BREW_COMMAND="brew"
+        if on_path="$(lookup_on_path brew)"; then
+            set_homebrew_prefix_in_use "$on_path"
+        fi
         return 0
     fi
 
@@ -737,6 +778,7 @@ find_homebrew() {
     for candidate in "$LINUXBREW_PREFIX/bin/brew" "${HOME:+$HOME/.linuxbrew/bin/brew}"; do
         if [[ -n "$candidate" && -f "$candidate" && -x "$candidate" ]]; then
             BREW_COMMAND="$candidate"
+            set_homebrew_prefix_in_use "$candidate"
             info "Homebrew is not on PATH; using $candidate."
             return 0
         fi
@@ -759,7 +801,8 @@ update_homebrew() {
     fi
 }
 
-# Self-updating tools: Composer, WP-CLI, Codex CLI and Flutter. Each is looked
+# Self-updating tools: Composer, WP-CLI, Codex CLI, Claude Code, rustup and
+# Flutter, then the Android SDK. Each is looked
 # for on PATH and then at its usual install locations, because a run from cron,
 # a scheduler or a desktop launcher may not have a login shell's PATH. A copy
 # installed through a package manager is left to that manager. Any other copy
@@ -819,6 +862,48 @@ resolve_path() {
 
     directory="$(cd -P "${path%/*}/" 2>/dev/null && pwd)" || return 1
     printf '%s/%s\n' "${directory%/}" "${path##*/}"
+}
+
+# Print the path and each link target on the way to the file, with "." and
+# ".." removed but no link followed, so that a tool can be attributed to a
+# package manager whose directory any step passes through. A Homebrew cask, for
+# one, links into its Caskroom, which may itself link to the files elsewhere.
+path_and_link_targets() {
+    local path="$1"
+    local target directory
+    local links=0
+
+    while :; do
+        directory="$(cd -L "${path%/*}/" 2>/dev/null && pwd -L)" || return 0
+        path="${directory%/}/${path##*/}"
+        printf '%s\n' "$path"
+        [[ -L "$path" ]] || return 0
+        links=$((links + 1))
+        (( links <= 40 )) || return 0
+        target="$(run_system_command readlink "$path")" || return 0
+        case "$target" in
+            /*) path="$target" ;;
+            *)  path="${path%/*}/$target" ;;
+        esac
+    done
+}
+
+# tool_package_manager_along path resolved-path
+# Print the first package manager that owns a step of the link chain or the
+# resolved file.
+tool_package_manager_along() {
+    local step
+
+    while IFS= read -r step; do
+        [[ -n "$step" ]] || continue
+        if tool_package_manager "$step"; then
+            return 0
+        fi
+    done <<EOF_STEPS
+$(path_and_link_targets "$1")
+$2
+EOF_STEPS
+    return 1
 }
 
 # The caller can replace the file in place.
@@ -928,13 +1013,39 @@ update_flutter() {
     run_command "$1" upgrade < /dev/null
 }
 
-# run_self_updating_tool label command update-function candidate...
-run_self_updating_tool() {
-    local label="$1"
-    local name="$2"
-    local update_function="$3"
+# update_claude_code path resolved-path
+update_claude_code() {
+    if ! tool_is_writable "$2"; then
+        report_unupdatable_tool "Claude Code" "$2"
+        return 1
+    fi
+
+    run_command "$1" update < /dev/null
+}
+
+# update_rustup path resolved-path [package-manager]
+# The toolchains live in the caller's own RUSTUP_HOME, so they are updated even
+# when a package manager installed rustup, which then leaves rustup's own
+# update to that manager, as it does when the caller cannot write rustup.
+update_rustup() {
+    if [[ -n "${3:-}" ]] || ! tool_is_writable "$2"; then
+        run_command "$1" update --no-self-update < /dev/null
+    else
+        run_command "$1" update < /dev/null
+    fi
+}
+
+# run_found_tool policy label command update-function candidate...
+# A tool a package manager installed is skipped when policy is "skip-managed",
+# and is passed to the update function along with that manager's name when
+# policy is "include-managed".
+run_found_tool() {
+    local policy="$1"
+    local label="$2"
+    local name="$3"
+    local update_function="$4"
     local tool resolved manager
-    shift 3
+    shift 4
 
     if ! tool="$(find_tool "$name" "$@")"; then
         SKIPPED+=("$label")
@@ -942,23 +1053,85 @@ run_self_updating_tool() {
     fi
 
     resolved="$(resolve_path "$tool")" || resolved="$tool"
-    if manager="$(tool_package_manager "$resolved")"; then
-        SKIPPED+=("$label (installed with $manager, which updates it)")
+    if manager="$(tool_package_manager_along "$tool" "$resolved")"; then
+        if [[ "$policy" != include-managed ]]; then
+            SKIPPED+=("$label (installed with $manager, which updates it)")
+            return 0
+        fi
+        run_task "$label" "$update_function" "$tool" "$resolved" "$manager"
         return 0
     fi
 
     run_task "$label" "$update_function" "$tool" "$resolved"
 }
 
+# run_self_updating_tool label command update-function candidate...
+run_self_updating_tool() {
+    run_found_tool skip-managed "$@"
+}
+
+# The Android SDK's packages (build-tools, platform-tools, the NDK and so on)
+# are installed by sdkmanager into an SDK directory, which no package manager
+# updates even when one installed sdkmanager itself.
+
+# update_android_sdk sdkmanager sdk-directory
+update_android_sdk() {
+    if [[ ! -w "$2" ]]; then
+        error "The Android SDK at $2 was not updated: you cannot write to it, and it is never updated with administrator rights."
+        return 1
+    fi
+
+    # With standard input closed, sdkmanager declines a new licence rather than
+    # accepting it unseen; `sdkmanager --licenses` reviews and accepts them.
+    run_command "$1" "--sdk_root=$2" --update < /dev/null
+}
+
+report_missing_sdkmanager() {
+    error "The Android SDK at $1 was not updated: no sdkmanager was found, in the SDK's cmdline-tools/latest/bin or on PATH."
+    return 1
+}
+
+# run_android_sdk_updates sdk-directory...
+# Each distinct SDK directory that holds installed packages is updated with
+# its own sdkmanager where it has one, and otherwise with the one on PATH.
+run_android_sdk_updates() {
+    local directory resolved sdkmanager
+    local seen="|"
+
+    for directory in "$@"; do
+        [[ -n "$directory" && -d "$directory" ]] || continue
+        if [[ ! -d "$directory/platform-tools" && ! -d "$directory/build-tools" &&
+              ! -d "$directory/platforms" && ! -d "$directory/ndk" ]]; then
+            continue
+        fi
+        resolved="$(cd -P "$directory" 2>/dev/null && pwd)" || continue
+        case "$seen" in
+            *"|$resolved|"*) continue ;;
+        esac
+        seen="$seen$resolved|"
+
+        if [[ -f "$resolved/cmdline-tools/latest/bin/sdkmanager" && -x "$resolved/cmdline-tools/latest/bin/sdkmanager" ]]; then
+            sdkmanager="$resolved/cmdline-tools/latest/bin/sdkmanager"
+        elif ! sdkmanager="$(lookup_on_path sdkmanager)"; then
+            run_task "Android SDK packages ($resolved)" report_missing_sdkmanager "$resolved"
+            continue
+        fi
+        run_task "Android SDK packages ($resolved)" update_android_sdk "$sdkmanager" "$resolved"
+    done
+
+    if [[ "$seen" == "|" ]]; then
+        SKIPPED+=("Android SDK packages")
+    fi
+}
+
 # Print the package manager that installed a resolved path, if any.
 tool_package_manager() {
-    if [[ -n "${HOME:-}" && "$1" == "$HOME"/.linuxbrew/* ]]; then
+    if homebrew_owns "$1"; then
         printf 'Homebrew\n'
         return 0
     fi
 
     case "$1" in
-        "$LINUXBREW_PREFIX"/*)              printf 'Homebrew\n' ;;
         /snap/*|/var/lib/snapd/*)           printf 'Snap\n' ;;
         /var/lib/flatpak/*)                 printf 'Flatpak\n' ;;
         /nix/*)                             printf 'Nix\n' ;;
@@ -977,10 +1150,16 @@ run_self_updating_tools() {
         "$LOCAL_PREFIX/bin/wp" "${HOME:+$HOME/.local/bin/wp}" "${HOME:+$HOME/bin/wp}"
     run_self_updating_tool "Codex CLI" codex update_codex \
         "${HOME:+$HOME/.local/bin/codex}" "$LOCAL_PREFIX/bin/codex"
+    run_self_updating_tool "Claude Code" claude update_claude_code \
+        "${HOME:+$HOME/.local/bin/claude}"
+    run_found_tool include-managed "Rust toolchains (rustup)" rustup update_rustup \
+        "${CARGO_HOME:+$CARGO_HOME/bin/rustup}" "${HOME:+$HOME/.cargo/bin/rustup}"
     run_self_updating_tool "Flutter" flutter update_flutter \
         "${HOME:+$HOME/develop/flutter/bin/flutter}" \
         "${HOME:+$HOME/development/flutter/bin/flutter}" \
         "${HOME:+$HOME/flutter/bin/flutter}"
+    run_android_sdk_updates "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}" \
+        "${HOME:+$HOME/Android/Sdk}" "$LINUXBREW_PREFIX/share/android-commandlinetools"
 }
 
 # Report a pending reboot without ever performing one. The marker file is the

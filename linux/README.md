@@ -2,7 +2,7 @@
 
 `update-everything.sh` version 2.1.1 updates one detected native system package
 manager, then Snap, user and system Flatpak installations, and Linuxbrew when
-they are present, and finally Composer, WP-CLI, Codex CLI, and Flutter through
+they are present, and finally Composer, WP-CLI, Codex CLI, Claude Code, Flutter, Rust toolchains, and Android SDK packages through
 their own updaters. One manager failing does not stop unrelated managers.
 
 Run the script as a normal user. Whole-script root execution is refused; only
@@ -16,7 +16,7 @@ system-owned locations rather than the caller's `PATH`.
 |---|---|
 | `--system-only` | Update only the native system package manager. |
 | `--skip-system-update` | Update only Snap, Flatpak, Homebrew, and the self-updating tools. Cannot be combined with `--system-only`. |
-| `--skip-self-updating-tools` | Do not update Composer, WP-CLI, Codex CLI, or Flutter. |
+| `--skip-self-updating-tools` | Do not update Composer, WP-CLI, Codex CLI, Claude Code, Flutter, Rust toolchains, or Android SDK packages. |
 | `--no-cleanup` | Skip unused-dependency and package-cache cleanup. |
 | `--include-phased-updates` | Install APT updates that are still being phased in. Held back and reported by default. |
 | `--dry-run` | Detect managers and print mutating commands without running them or prompting for elevation. |
@@ -72,7 +72,10 @@ updaters:
 | Composer | `composer self-update --no-interaction` | `/usr/local/bin`, `~/.local/bin`, `~/bin` |
 | WP-CLI | `wp cli update --yes` | `/usr/local/bin`, `~/.local/bin`, `~/bin` |
 | Codex CLI | `codex update` | `~/.local/bin`, `/usr/local/bin` |
+| Claude Code | `claude update` | `~/.local/bin` |
+| Rust toolchains | `rustup update` | `$CARGO_HOME/bin`, `~/.cargo/bin` |
 | Flutter | `flutter upgrade` | `~/develop/flutter`, `~/development/flutter`, `~/flutter` |
+| Android SDK packages | `sdkmanager --sdk_root=<SDK> --update` | `$ANDROID_HOME`, `$ANDROID_SDK_ROOT`, `~/Android/Sdk`, Linuxbrew's `share/android-commandlinetools` |
 
 A tool that is not on `PATH`, as when the script runs from cron, a scheduler, or
 a desktop launcher, is still found in those locations. Homebrew is found
@@ -86,18 +89,30 @@ Each tool is updated according to how it was installed:
 - A copy whose file and directory you can write updates itself as you.
 - A Composer or WP-CLI installed for all users, where root owns the file and
   every directory above it and you can write none of them, updates through
-  `sudo` or `doas`. It runs
-  with `COMPOSER_ALLOW_SUPERUSER=1` or `--allow-root`, and with `PATH` limited
-  to the trusted system directories, so PHP must be installed there.
+  `sudo` or `doas`. It runs with `COMPOSER_ALLOW_SUPERUSER=1` or
+  `--allow-root`, and with `PATH` limited to the trusted system directories, so
+  PHP must be installed there.
 - Any other copy is reported as failed and is never run with administrator
   rights, because a file your account can change would then run as root. A phar
   that you own, or that your group can write, in a root-owned directory such as
   `/usr/local/bin` is the usual case: `sudo chown 0:0 <path>` followed by
   `sudo chmod go-w <path>` lets the script update it through `sudo`.
-- Codex CLI and Flutter are never run with administrator rights. Their standard
-  input is closed, so that a question cannot stall the run.
+- Codex CLI, Claude Code, Flutter, rustup, and the Android SDK are never run
+  with administrator rights. Their standard input is closed, so that a question
+  cannot stall the run.
+- Rust toolchains live in your own `~/.rustup`, so `rustup update` runs however
+  rustup was installed. When a package manager installed rustup, or you cannot
+  write it, `--no-self-update` leaves rustup itself to that manager.
+- Every SDK directory that holds installed packages is updated once, with its
+  own `cmdline-tools/latest/bin/sdkmanager` where it has one and the one on
+  `PATH` otherwise. Package managers update `sdkmanager` but never the packages
+  it installed. Standard input is closed, so a new SDK licence is declined
+  rather than accepted unseen: accept it with `sdkmanager --licenses`.
+- Files count as Homebrew's only when they belong to the Homebrew the script
+  runs, so tools inside a second, unused Linuxbrew update themselves like any
+  other copy.
 
-`--skip-self-updating-tools` leaves all four alone, and `--system-only` skips
+`--skip-self-updating-tools` leaves them all alone, and `--system-only` skips
 them along with the other additional managers.
 
 ## Exit codes

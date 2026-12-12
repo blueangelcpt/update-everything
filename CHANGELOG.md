@@ -9,15 +9,25 @@ All notable changes are documented here. The project uses one repository-wide
 
 ### Added
 
-- Update Composer, WP-CLI, Codex CLI, and Flutter on Linux and macOS through
-  their own updaters, after the package managers. Each is found on `PATH` or at
-  its usual install locations. A copy installed through a package manager is
-  left to that manager. Any other copy updates itself as the caller when the
-  caller can write it, or, for Composer and WP-CLI only, through `sudo` or
-  `doas` when root owns the file and every directory above it and the caller
-  can write none of them. Elevated runs get only the trusted system `PATH`, so a root-owned
-  phar never runs a PHP the caller could change. Any other copy is reported as
-  failed rather than run as root. `--skip-self-updating-tools` skips all four.
+- Update Composer, WP-CLI, Codex CLI, Claude Code, and Flutter on Linux and
+  macOS through their own updaters, after the package managers. Each is found
+  on `PATH` or at its usual install locations. A copy installed through a
+  package manager is left to that manager. Any other copy updates itself as
+  the caller when the caller can write it, or, for Composer and WP-CLI only,
+  through `sudo` or `doas` when root owns the file and every directory above
+  it and the caller can write none of them. Elevated runs get only the trusted
+  system `PATH`, so a root-owned phar never runs a PHP the caller could
+  change. Any other copy is reported as failed rather than run as root. `--skip-self-updating-tools` skips all the
+  self-updating tools, Rust toolchains, and Android SDK packages.
+- Update Rust toolchains with `rustup update`, leaving rustup itself to the
+  package manager that installed it with `--no-self-update`.
+- Update the packages in every Android SDK directory with
+  `sdkmanager --update`, using each SDK's own `sdkmanager` where it has one.
+  New SDK licences are declined rather than accepted unseen.
+- Name a second, unused Homebrew in the macOS summary, such as an Intel one
+  left in `/usr/local` on an Apple silicon Mac. Only files of the Homebrew the
+  script runs count as managed by Homebrew, so a tool inside the other one
+  updates itself.
 - Open every run with the Update Everything start-up banner: the
   ring-and-tick logo as ASCII art, in the brand colours, beside the version,
   the tagline, the detected operating system and the dry-run mode. Terminals

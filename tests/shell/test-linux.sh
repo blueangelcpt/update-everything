@@ -21,6 +21,7 @@ LINUXBREW_PREFIX=/nonexistent/update-everything-tests/linuxbrew
 
 set_fake_homebrew_prefix() {
     LINUXBREW_PREFIX="$1"
+    HOMEBREW_PREFIX_IN_USE="$1"
 }
 
 test_help_and_version() {
@@ -613,13 +614,14 @@ test_linux_tool_package_managers() {
     local path expected actual
     HOME=/home/someone
     LINUXBREW_PREFIX=/home/linuxbrew/.linuxbrew
+    HOMEBREW_PREFIX_IN_USE=/home/linuxbrew/.linuxbrew
     LOCAL_PREFIX=/usr/local
     while IFS='|' read -r path expected; do
         actual="$(tool_package_manager "$path")" || actual=none
         assert_equal "$expected" "$actual" || return 1
     done <<'EOF_PATHS'
 /home/linuxbrew/.linuxbrew/Cellar/composer/2.8/bin/composer|Homebrew
-/home/someone/.linuxbrew/bin/wp|Homebrew
+/home/someone/.linuxbrew/bin/wp|none
 /snap/flutter/current/bin/flutter|Snap
 /var/lib/flatpak/exports/bin/codex|Flatpak
 /nix/store/abc-composer/bin/composer|Nix

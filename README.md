@@ -56,7 +56,7 @@ When installed, the script also updates:
 - Flatpak user and system installations
 - Homebrew on Linux
 
-It then updates Composer, WP-CLI, Codex CLI, and Flutter through their own
+It then updates Composer, WP-CLI, Codex CLI, Claude Code, Flutter, Rust toolchains, and Android SDK packages through their own
 updaters. See [Self-updating tools](#self-updating-tools).
 
 ## Linux installation
@@ -89,8 +89,9 @@ Options:
                            root-owned Composer or WP-CLI still ask for sudo
                            or doas when they reach a step that needs it.
   --skip-self-updating-tools
-                           Do not update Composer, WP-CLI, Codex CLI, or
-                           Flutter.
+                           Do not update Composer, WP-CLI, Codex CLI, Claude
+                           Code, Flutter, Rust toolchains, or Android SDK
+                           packages.
   --no-cleanup             Do not remove unused dependencies or cached packages.
   --include-phased-updates Install APT updates that are still being phased in.
                            Phasing is a distribution safety mechanism, so these
@@ -141,7 +142,7 @@ Examples:
    phased rollout, in a separate "Held back" section of the summary.
 7. Optionally removes unused dependencies and package caches.
 8. Updates Snap, Flatpak, and Linux Homebrew installations when present.
-9. Updates Composer, WP-CLI, Codex CLI, and Flutter through their own updaters
+9. Updates Composer, WP-CLI, Codex CLI, Claude Code, Flutter, Rust toolchains, and Android SDK packages through their own updaters
    unless `--skip-self-updating-tools` is given.
 10. Continues with unrelated package managers if one update operation fails.
 11. Prints a summary and exits with a non-zero status if any operation failed.
@@ -319,7 +320,7 @@ When installed, the script also updates:
 - MacPorts ports
 - Nix packages installed in a user profile
 
-It then updates Composer, WP-CLI, Codex CLI, and Flutter through their own
+It then updates Composer, WP-CLI, Codex CLI, Claude Code, Flutter, Rust toolchains, and Android SDK packages through their own
 updaters. See [Self-updating tools](#self-updating-tools).
 
 Homebrew is the macOS counterpart of Chocolatey and Scoop, and MacPorts is the other established equivalent. `--greedy-casks` adds `brew upgrade --cask --greedy`, which also refreshes casks that carry their own updater; that is the closest macOS equivalent of the Patch My PC Home Updater. It is not the default, because it re-downloads applications that would have updated themselves.
@@ -427,8 +428,9 @@ Options:
   --skip-system-update     Update only the additional managers and the
                            self-updating tools.
   --skip-self-updating-tools
-                           Do not update Composer, WP-CLI, Codex CLI, or
-                           Flutter.
+                           Do not update Composer, WP-CLI, Codex CLI, Claude
+                           Code, Flutter, Rust toolchains, or Android SDK
+                           packages.
   --no-cleanup             Do not remove cached downloads or unused packages.
   --greedy-casks           Also upgrade Homebrew casks that update themselves.
   --allow-major-upgrade    Permit an upgrade to a newer major macOS release.
@@ -475,7 +477,7 @@ Examples:
 6. Updates Homebrew, upgrades formulae and casks, and cleans up unless `--no-cleanup` is given.
 7. Runs `port selfupdate` and upgrades outdated MacPorts ports, then removes inactive ports.
 8. Updates Nix channels and packages in a user profile.
-9. Updates Composer, WP-CLI, Codex CLI, and Flutter through their own updaters
+9. Updates Composer, WP-CLI, Codex CLI, Claude Code, Flutter, Rust toolchains, and Android SDK packages through their own updaters
    unless `--skip-self-updating-tools` is given.
 10. Continues with the remaining managers if one of them fails.
 11. Prints a summary, any restart notice, and the OCLP root-patch reminder where it applies.
@@ -490,7 +492,10 @@ through their own updaters:
 | Composer | `composer self-update --no-interaction` | `/usr/local/bin`, `~/.local/bin`, `~/bin` |
 | WP-CLI | `wp cli update --yes` | `/usr/local/bin`, `~/.local/bin`, `~/bin` |
 | Codex CLI | `codex update` | `~/.local/bin`, `/usr/local/bin` |
+| Claude Code | `claude update` | `~/.local/bin` |
+| Rust toolchains | `rustup update` | `$CARGO_HOME/bin`, `~/.cargo/bin` |
 | Flutter | `flutter upgrade` | `~/develop/flutter`, `~/development/flutter`, `~/flutter`; macOS checks `~/development/flutter` first |
+| Android SDK packages | `sdkmanager --sdk_root=<SDK> --update` | `$ANDROID_HOME`, `$ANDROID_SDK_ROOT`, `~/Android/Sdk`, Linuxbrew's `share/android-commandlinetools` on Linux; `$ANDROID_HOME`, `$ANDROID_SDK_ROOT`, `~/Library/Android/sdk`, and `share/android-commandlinetools` under `/opt/homebrew` and `/usr/local` on macOS |
 
 A tool that is not on `PATH`, as when the script runs from cron, a scheduler, or
 a desktop launcher, is still found in those locations. The same applies to
@@ -506,18 +511,31 @@ Each tool is updated according to how it was installed:
 - A copy whose file and directory you can write updates itself as you.
 - A Composer or WP-CLI installed for all users, where root owns the file and
   every directory above it and you can write none of them, updates through
-  `sudo` or `doas`. It runs
-  with `COMPOSER_ALLOW_SUPERUSER=1` or `--allow-root`, and with `PATH` limited
-  to the trusted system directories, so PHP must be installed there.
+  `sudo` or `doas`. It runs with `COMPOSER_ALLOW_SUPERUSER=1` or
+  `--allow-root`, and with `PATH` limited to the trusted system directories, so
+  PHP must be installed there.
 - Any other copy is reported as failed and is never run with administrator
   rights, because a file your account can change would then run as root. A phar
   that you own, or that your group can write, in a root-owned directory such as
   `/usr/local/bin` is the usual case: `sudo chown 0:0 <path>` followed by
   `sudo chmod go-w <path>` lets the script update it through `sudo`.
-- Codex CLI and Flutter are never run with administrator rights. Their standard
-  input is closed, so that a question cannot stall the run.
+- Codex CLI, Claude Code, Flutter, rustup, and the Android SDK are never run
+  with administrator rights. Their standard input is closed, so that a question
+  cannot stall the run.
+- Rust toolchains live in your own `~/.rustup`, so `rustup update` runs however
+  rustup was installed. When a package manager installed rustup, or you cannot
+  write it, `--no-self-update` leaves rustup itself to that manager.
+- Every SDK directory that holds installed packages is updated once, with its
+  own `cmdline-tools/latest/bin/sdkmanager` where it has one and the one on
+  `PATH` otherwise. Package managers update `sdkmanager` but never the packages
+  it installed. Standard input is closed, so a new SDK licence is declined
+  rather than accepted unseen: accept it with `sdkmanager --licenses`.
+- Files count as Homebrew's only when they belong to the Homebrew the script
+  runs. A second Homebrew, such as an Intel one left in `/usr/local` on an
+  Apple silicon Mac, is named in the summary, and tools inside it update
+  themselves like any other copy.
 
-`--skip-self-updating-tools` leaves all four alone, and `--system-only` skips
+`--skip-self-updating-tools` leaves them all alone, and `--system-only` skips
 them along with the other additional managers.
 
 ## Scope and safety
