@@ -854,7 +854,7 @@ report_unupdatable_tool() {
     if [[ "${3:-}" != elevate ]]; then
         error "$label at $path was not updated: you cannot write to it and its directory, and it is never run with administrator rights."
     elif [[ ! -w "$directory" ]] && owned_by_root_and_not_world_writable "$directory"; then
-        error "$label at $path was not updated: you cannot replace it, and it is not owned by root, so it is not run with administrator rights either. To let this script update it through sudo, make root its owner: sudo chown root $path"
+        error "$label at $path was not updated: you cannot replace it, and it is not owned by root with only root able to write it, so it is not run with administrator rights either. To let this script update it through sudo, run: sudo chown 0:0 $path && sudo chmod go-w $path"
     else
         error "$label at $path was not updated: you cannot write to it and its directory, and they are not both owned by root, so it is not run with administrator rights either."
     fi

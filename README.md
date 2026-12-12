@@ -510,8 +510,9 @@ Each tool is updated according to how it was installed:
   to the trusted system directories, so PHP must be installed there.
 - Any other copy is reported as failed and is never run with administrator
   rights, because a file your account can change would then run as root. A phar
-  that you own in a root-owned directory such as `/usr/local/bin` is the usual
-  case: `sudo chown root <path>` lets the script update it through `sudo`.
+  that you own, or that your group can write, in a root-owned directory such as
+  `/usr/local/bin` is the usual case: `sudo chown 0:0 <path>` followed by
+  `sudo chmod go-w <path>` lets the script update it through `sudo`.
 - Codex CLI and Flutter are never run with administrator rights. Their standard
   input is closed, so that a question cannot stall the run.
 

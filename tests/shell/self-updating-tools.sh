@@ -215,7 +215,7 @@ test_tools_neither_writable_nor_root_owned_fail() {
     run_self_updating_tools > "$FAKE_ROOT/out" 2>&1
     chmod u+w "$LOCAL_PREFIX/bin"
     output="$(cat "$FAKE_ROOT/out")"
-    assert_contains "$output" "sudo chown root $LOCAL_PREFIX/bin/wp" || return 1
+    assert_contains "$output" "sudo chown 0:0 $LOCAL_PREFIX/bin/wp && sudo chmod go-w $LOCAL_PREFIX/bin/wp" || return 1
     assert_contains "${FAILED[0]}" 'WP-CLI (exit 1)'
 }
 
