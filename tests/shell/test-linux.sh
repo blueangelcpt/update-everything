@@ -12,6 +12,18 @@ export UPDATE_EVERYTHING_TESTING
 # shellcheck source=linux/update-everything.sh
 . "$REPO_ROOT/linux/update-everything.sh"
 
+# Keep every test away from a real Homebrew or self-updating tool on the
+# machine running the suite: the locations the script checks point nowhere
+# unless a test sets them to a temporary directory of its own.
+LINUXBREW_PREFIX=/nonexistent/update-everything-tests/linuxbrew
+# shellcheck source=tests/shell/self-updating-tools.sh
+. "$TEST_DIR/self-updating-tools.sh"
+
+set_fake_homebrew_prefix() {
+    LINUXBREW_PREFIX="$1"
+    HOMEBREW_PREFIX_IN_USE="$1"
+}
+
 test_help_and_version() {
     local output status
     output="$(main --help 2>&1)"; status=$?
@@ -21,7 +33,7 @@ test_help_and_version() {
 
     output="$(main --version 2>&1)"; status=$?
     assert_status 0 "$status" || return 1
-    assert_contains "$output" '2.1.0'
+    assert_contains "$output" '2.1.1'
 }
 
 test_invalid_option_and_platform() {
@@ -317,6 +329,97 @@ test_no_cleanup_disables_homebrew_automatic_cleanup() {
     assert_not_contains "$output" 'brew cleanup'
 }
 
+# Create a stand-in brew that is executable but never run, and remove the
+# temporary directory when the test's subshell exits.
+make_fake_homebrew_dirs() {
+    FAKE_ROOT="$(mktemp -d)" || return 1
+    # Expanded now on purpose: the directory is fixed for this subshell.
+    # shellcheck disable=SC2064
+    trap "rm -rf '$FAKE_ROOT'" EXIT
+    mkdir -p "$FAKE_ROOT/shared prefix/bin" "$FAKE_ROOT/home/.linuxbrew/bin" || return 1
+}
+
+make_fake_brew() {
+    printf '#!/bin/sh\nexit 99\n' > "$1" && chmod +x "$1"
+}
+
+test_homebrew_on_path_is_preferred() {
+    local output
+    make_fake_homebrew_dirs || return 1
+    LINUXBREW_PREFIX="$FAKE_ROOT/shared prefix"
+    make_fake_brew "$LINUXBREW_PREFIX/bin/brew" || return 1
+    have_command() { [[ "$1" == brew ]]; }
+
+    BREW_COMMAND="not-set"
+    find_homebrew > "$FAKE_ROOT/out" 2>&1 || return 1
+    output="$(cat "$FAKE_ROOT/out")"
+    assert_equal brew "$BREW_COMMAND" || return 1
+    assert_not_contains "$output" 'not on PATH'
+}
+
+test_homebrew_found_off_path_at_standard_prefixes() {
+    local output
+    make_fake_homebrew_dirs || return 1
+    have_command() { return 1; }
+    LINUXBREW_PREFIX="$FAKE_ROOT/shared prefix"
+    HOME="$FAKE_ROOT/home"
+
+    # Neither prefix holds brew yet, and a file that is not executable does
+    # not count.
+    printf 'not a program\n' > "$LINUXBREW_PREFIX/bin/brew"
+    BREW_COMMAND=brew
+    if find_homebrew >/dev/null 2>&1; then
+        printf 'find_homebrew accepted a non-executable brew\n' >&2
+        return 1
+    fi
+
+    # The older per-user prefix is used when the shared one has no brew.
+    make_fake_brew "$HOME/.linuxbrew/bin/brew" || return 1
+    find_homebrew > "$FAKE_ROOT/out" 2>&1 || return 1
+    assert_equal "$HOME/.linuxbrew/bin/brew" "$BREW_COMMAND" || return 1
+    output="$(cat "$FAKE_ROOT/out")"
+    assert_contains "$output" 'Homebrew is not on PATH' || return 1
+
+    # The shared prefix wins when both hold brew.
+    make_fake_brew "$LINUXBREW_PREFIX/bin/brew" || return 1
+    find_homebrew >/dev/null 2>&1 || return 1
+    assert_equal "$LINUXBREW_PREFIX/bin/brew" "$BREW_COMMAND" || return 1
+
+    # An unset HOME leaves only the shared prefix to check.
+    rm -f "$LINUXBREW_PREFIX/bin/brew"
+    unset HOME
+    if find_homebrew >/dev/null 2>&1; then
+        printf 'find_homebrew looked for brew without a HOME\n' >&2
+        return 1
+    fi
+}
+
+test_homebrew_off_path_is_updated_by_full_path() {
+    local output status
+    mock_main_environment
+    make_fake_homebrew_dirs || return 1
+    have_command() { return 1; }
+    have_system_command() { return 1; }
+    LINUXBREW_PREFIX="$FAKE_ROOT/shared prefix"
+    make_fake_brew "$LINUXBREW_PREFIX/bin/brew" || return 1
+
+    output="$(main --skip-system-update --dry-run 2>&1)"; status=$?
+    assert_status 0 "$status" || return 1
+    assert_contains "$output" 'Homebrew is not on PATH' || return 1
+    assert_contains "$output" "$(printf '%q' "$LINUXBREW_PREFIX/bin/brew") update" || return 1
+    assert_contains "$output" "$(printf '%q' "$LINUXBREW_PREFIX/bin/brew") upgrade" || return 1
+    assert_contains "$output" "$(printf '%q' "$LINUXBREW_PREFIX/bin/brew") cleanup" || return 1
+    assert_contains "$output" '- Homebrew packages' || return 1
+    if printf '%s\n' "$output" | grep -qx '  - Homebrew'; then
+        printf 'Homebrew was recorded as not installed\n' >&2
+        return 1
+    fi
+
+    output="$(main --skip-system-update --dry-run --no-cleanup 2>&1)"; status=$?
+    assert_status 0 "$status" || return 1
+    assert_contains "$output" "HOMEBREW_NO_INSTALL_CLEANUP=1 $(printf '%q' "$LINUXBREW_PREFIX/bin/brew") upgrade"
+}
+
 test_flatpak_inventory_failure_is_reported_but_other_scope_continues() {
     local output status
     flatpak() {
@@ -507,6 +610,51 @@ expect_interrupted_run() {
     assert_not_contains "$output" 'All detected package managers completed'
 }
 
+test_linux_tool_package_managers() {
+    local path expected actual
+    HOME=/home/someone
+    LINUXBREW_PREFIX=/home/linuxbrew/.linuxbrew
+    HOMEBREW_PREFIX_IN_USE=/home/linuxbrew/.linuxbrew
+    LOCAL_PREFIX=/usr/local
+    while IFS='|' read -r path expected; do
+        actual="$(tool_package_manager "$path")" || actual=none
+        assert_equal "$expected" "$actual" || return 1
+    done <<'EOF_PATHS'
+/home/linuxbrew/.linuxbrew/Cellar/composer/2.8/bin/composer|Homebrew
+/home/someone/.linuxbrew/bin/wp|none
+/snap/flutter/current/bin/flutter|Snap
+/var/lib/flatpak/exports/bin/codex|Flatpak
+/nix/store/abc-composer/bin/composer|Nix
+/usr/bin/composer|the system package manager
+/usr/share/php/composer/bin/composer|the system package manager
+/usr/lib/node_modules/@openai/codex/bin/codex.js|none
+/usr/local/bin/composer|none
+/home/someone/.local/bin/codex|none
+/home/someone/develop/flutter/bin/flutter|none
+EOF_PATHS
+}
+
+test_skip_self_updating_tools_option() {
+    local output status
+    mock_main_environment
+    have_system_command() { return 1; }
+    have_command() { return 1; }
+    # shellcheck disable=SC2317
+    run_self_updating_tools() { printf 'TOOLS-UPDATED\n'; }
+
+    output="$(main --skip-system-update 2>&1)"; status=$?
+    assert_status 0 "$status" || return 1
+    assert_contains "$output" 'TOOLS-UPDATED' || return 1
+
+    output="$(main --skip-system-update --skip-self-updating-tools 2>&1)"; status=$?
+    assert_status 0 "$status" || return 1
+    assert_not_contains "$output" 'TOOLS-UPDATED' || return 1
+    assert_contains "$output" '- Self-updating tools (--skip-self-updating-tools)' || return 1
+
+    output="$(main --help 2>&1)"
+    assert_contains "$output" '--skip-self-updating-tools'
+}
+
 test_sigint_prints_summary_and_exits_130() {
     expect_interrupted_run INT 130
 }
@@ -533,6 +681,9 @@ run_test 'held-back packages are summarised without failing the run' test_held_b
 run_test 'reboot detection honours needs-restarting exit codes' test_reboot_detection_uses_needs_restarting
 run_test 'absent additional managers are recorded as skipped' test_additional_managers_are_accounted_for_when_absent
 run_test 'no-cleanup also disables Homebrew automatic cleanup' test_no_cleanup_disables_homebrew_automatic_cleanup
+run_test 'Homebrew on PATH is preferred' test_homebrew_on_path_is_preferred
+run_test 'Homebrew is found off PATH at its standard prefixes' test_homebrew_found_off_path_at_standard_prefixes
+run_test 'Homebrew off PATH is updated by its full path' test_homebrew_off_path_is_updated_by_full_path
 run_test 'Flatpak inventory errors preserve other-scope execution' test_flatpak_inventory_failure_is_reported_but_other_scope_continues
 run_test 'updater failure isolation and accounting' test_failure_isolation_and_accounting
 run_test 'process exit codes zero and one' test_exit_codes_zero_and_one
@@ -543,5 +694,8 @@ run_test '--skip-system-update elevates Snap only on demand' test_skip_system_up
 run_test 'SIGINT prints the summary and exits 130' test_sigint_prints_summary_and_exits_130
 run_test 'SIGTERM prints the summary and exits 143' test_sigterm_prints_summary_and_exits_143
 run_test 'start-up banner forms, alignment and colour' test_start_up_banner
+run_test 'Linux tools are attributed to their package manager' test_linux_tool_package_managers
+run_test '--skip-self-updating-tools skips the tools' test_skip_self_updating_tools_option
+run_self_updating_tool_tests
 
 finish_tests

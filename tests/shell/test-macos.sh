@@ -13,6 +13,18 @@ export UPDATE_EVERYTHING_TESTING
 # shellcheck source=macos/update-everything.sh
 . "$REPO_ROOT/macos/update-everything.sh"
 
+# Keep every test away from a real Homebrew or self-updating tool on the
+# machine running the suite: the locations the script checks point nowhere
+# unless a test sets them to a temporary directory of its own.
+APPLE_SILICON_HOMEBREW_PREFIX=/nonexistent/update-everything-tests/homebrew
+# shellcheck source=tests/shell/self-updating-tools.sh
+. "$TEST_DIR/self-updating-tools.sh"
+
+set_fake_homebrew_prefix() {
+    APPLE_SILICON_HOMEBREW_PREFIX="$1"
+    HOMEBREW_PREFIX_IN_USE="$1"
+}
+
 test_help_version_and_invalid_options() {
     local output status
     output="$(main --help 2>&1)"; status=$?
@@ -20,7 +32,7 @@ test_help_version_and_invalid_options() {
     assert_contains "$output" '--dry-run' || return 1
     output="$(main --version 2>&1)"; status=$?
     assert_status 0 "$status" || return 1
-    assert_contains "$output" '2.1.0' || return 1
+    assert_contains "$output" '2.1.1' || return 1
     output="$(main --max-macos-major 0 2>&1)"; status=$?
     assert_status 2 "$status" || return 1
     output="$(main --system-only --skip-system-update 2>&1)"; status=$?
@@ -493,6 +505,120 @@ expect_interrupted_run() {
     assert_not_contains "$output" 'All detected package managers completed'
 }
 
+test_homebrew_found_off_path_on_both_architectures() {
+    local output
+    make_fake_tool_root || return 1
+    have_command() { return 1; }
+    APPLE_SILICON_HOMEBREW_PREFIX="$FAKE_ROOT/homebrew"
+
+    BREW_COMMAND=brew
+    if find_homebrew >/dev/null 2>&1; then
+        fail 'find_homebrew found a brew that does not exist'
+        return 1
+    fi
+
+    # An Intel Mac keeps brew in /usr/local/bin.
+    make_fake_tool "$LOCAL_PREFIX/bin/brew" || return 1
+    find_homebrew > "$FAKE_ROOT/out" 2>&1 || return 1
+    assert_equal "$LOCAL_PREFIX/bin/brew" "$BREW_COMMAND" || return 1
+    assert_contains "$(cat "$FAKE_ROOT/out")" 'Homebrew is not on PATH' || return 1
+
+    # The Apple silicon prefix is checked first.
+    make_fake_tool "$APPLE_SILICON_HOMEBREW_PREFIX/bin/brew" || return 1
+    find_homebrew >/dev/null 2>&1 || return 1
+    assert_equal "$APPLE_SILICON_HOMEBREW_PREFIX/bin/brew" "$BREW_COMMAND" || return 1
+
+    # brew on PATH wins, and is run by name.
+    have_command() { [[ "$1" == brew ]]; }
+    find_homebrew >/dev/null 2>&1 || return 1
+    assert_equal brew "$BREW_COMMAND" || return 1
+
+    have_command() { return 1; }
+    find_homebrew >/dev/null 2>&1 || return 1
+    DRY_RUN=1; DO_CLEANUP=1; DO_GREEDY_CASKS=0
+    output="$(update_homebrew 2>&1)" || return 1
+    assert_contains "$output" "$(printf '%q' "$APPLE_SILICON_HOMEBREW_PREFIX/bin/brew") upgrade"
+}
+
+test_macos_tool_package_managers() {
+    local in_use path expected actual
+    APPLE_SILICON_HOMEBREW_PREFIX=/opt/homebrew
+    LOCAL_PREFIX=/usr/local
+    MACPORTS_PREFIX=/opt/local
+    # Each row names the Homebrew in use. An Intel Homebrew left in /usr/local
+    # on an Apple silicon Mac is not the one in use, so its files are not
+    # treated as managed.
+    while IFS='|' read -r in_use path expected; do
+        HOMEBREW_PREFIX_IN_USE="$in_use"
+        actual="$(tool_package_manager "$path")" || actual=none
+        assert_equal "$expected" "$actual" || return 1
+    done <<'EOF_PATHS'
+/opt/homebrew|/opt/homebrew/Cellar/composer/2.8/bin/composer|Homebrew
+/opt/homebrew|/opt/homebrew/Caskroom/flutter/3.27/flutter/bin/flutter|Homebrew
+/opt/homebrew|/usr/local/Caskroom/flutter/3.27/flutter/bin/flutter|none
+/opt/homebrew|/usr/local/Cellar/wp-cli/2.11/bin/wp|none
+/usr/local|/usr/local/Cellar/wp-cli/2.11/bin/wp|Homebrew
+/usr/local|/usr/local/Caskroom/codex/0.147/codex|Homebrew
+/usr/local|/usr/local/bin/composer|none
+/usr/local|/opt/homebrew/Cellar/composer/2.8/bin/composer|none
+|/opt/homebrew/Cellar/composer/2.8/bin/composer|none
+/opt/homebrew|/opt/local/bin/composer|MacPorts
+/opt/homebrew|/nix/store/abc-composer/bin/composer|Nix
+/opt/homebrew|/Users/someone/.local/bin/codex|none
+/opt/homebrew|/Users/someone/development/flutter/bin/flutter|none
+EOF_PATHS
+}
+
+test_second_homebrew_is_named_in_the_summary() {
+    make_fake_tool_root || return 1
+    APPLE_SILICON_HOMEBREW_PREFIX="$FAKE_ROOT/homebrew"
+    make_fake_tool "$APPLE_SILICON_HOMEBREW_PREFIX/bin/brew" || return 1
+    HOMEBREW_PREFIX_IN_USE="$APPLE_SILICON_HOMEBREW_PREFIX"
+    HELD_BACK=()
+
+    note_unused_homebrew 2>/dev/null
+    assert_equal 0 "${#HELD_BACK[@]}" || return 1
+
+    make_fake_tool "$LOCAL_PREFIX/bin/brew" || return 1
+    note_unused_homebrew 2>/dev/null
+    assert_equal 1 "${#HELD_BACK[@]}" || return 1
+    assert_contains "${HELD_BACK[0]}" "Homebrew at $LOCAL_PREFIX: a second installation, not updated" || return 1
+
+    # With no Homebrew in use there is nothing to compare against.
+    HOMEBREW_PREFIX_IN_USE=""; HELD_BACK=()
+    note_unused_homebrew 2>/dev/null
+    assert_equal 0 "${#HELD_BACK[@]}"
+}
+
+test_skip_self_updating_tools_option() {
+    local output status
+    run_system_command() { printf 'Darwin\n'; }
+    is_root() { return 1; }
+    load_system_information() {
+        MACOS_NAME=macOS; MACOS_VERSION=15.7; MACOS_MAJOR=15
+        HARDWARE_MODEL='Test Mac'; ARCHITECTURE=arm64
+    }
+    select_privilege_tool() { PRIVILEGE_TOOL=/usr/bin/sudo; }
+    detect_oclp() { return 1; }
+    have_command() { return 1; }
+    # shellcheck disable=SC2317
+    run_self_updating_tools() { printf 'TOOLS-UPDATED\n'; }
+    MAX_MACOS_MAJOR=; OCLP_DETECTED=0; RESTART_REQUIRED=0; DRY_RUN=0
+    SUCCEEDED=(); FAILED=(); SKIPPED=(); HELD_BACK=(); PLANNED=()
+
+    output="$(main --skip-system-update 2>&1)"; status=$?
+    assert_status 0 "$status" || return 1
+    assert_contains "$output" 'TOOLS-UPDATED' || return 1
+
+    output="$(main --skip-system-update --skip-self-updating-tools 2>&1)"; status=$?
+    assert_status 0 "$status" || return 1
+    assert_not_contains "$output" 'TOOLS-UPDATED' || return 1
+    assert_contains "$output" '- Self-updating tools (--skip-self-updating-tools)' || return 1
+
+    output="$(main --help 2>&1)"
+    assert_contains "$output" '--skip-self-updating-tools'
+}
+
 test_sigint_prints_summary_and_exits_130() {
     expect_interrupted_run INT 130
 }
@@ -527,5 +653,10 @@ run_test 'held-back summary and manager failure isolation' test_held_back_summar
 run_test 'SIGINT prints the summary and exits 130' test_sigint_prints_summary_and_exits_130
 run_test 'SIGTERM prints the summary and exits 143' test_sigterm_prints_summary_and_exits_143
 run_test 'start-up banner forms, alignment and colour' test_start_up_banner
+run_test 'Homebrew is found off PATH on Apple silicon and Intel' test_homebrew_found_off_path_on_both_architectures
+run_test 'macOS tools are attributed to their package manager' test_macos_tool_package_managers
+run_test 'a second, unused Homebrew is named in the summary' test_second_homebrew_is_named_in_the_summary
+run_test '--skip-self-updating-tools skips the tools' test_skip_self_updating_tools_option
+run_self_updating_tool_tests
 
 finish_tests

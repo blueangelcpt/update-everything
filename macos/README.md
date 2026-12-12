@@ -1,6 +1,6 @@
 # macOS updater
 
-`update-everything.sh` version 2.1.0 installs available macOS updates, then
+`update-everything.sh` version 2.1.1 installs available macOS updates, then
 updates every supported application manager installed on the Mac. It will not
 perform a major macOS upgrade unless you ask for one, and on a Mac running
 OpenCore Legacy Patcher it will not install a release that the installed OCLP
@@ -15,8 +15,74 @@ version does not support.
 | Homebrew | `brew update`, `brew upgrade`, and `brew upgrade --cask --greedy` with `--greedy-casks` |
 | MacPorts | `port selfupdate` and `port upgrade outdated` |
 | Nix | `nix-channel --update` and `nix-env --upgrade` |
+| Composer | `composer self-update --no-interaction` |
+| WP-CLI | `wp cli update --yes` |
+| Codex CLI | `codex update` |
+| Claude Code | `claude update` |
+| Rust toolchains | `rustup update` |
+| Flutter | `flutter upgrade` |
+| Android SDK packages | `sdkmanager --update`, for each SDK directory |
 
 A manager that is not installed is reported as skipped, not as a failure. One manager failing does not stop the others.
+
+Homebrew is found on `PATH` first. Its installer adds `brew` to `PATH` only
+through shell start-up files, so a run from launchd, cron, or an Automator
+action might not see it there. When `brew` is not on `PATH`, the script looks
+for `/opt/homebrew/bin/brew` and then `/usr/local/bin/brew`, and runs the one it
+finds by its full path.
+
+### Self-updating tools
+
+After the package managers, the script updates these tools through their own
+updaters:
+
+| Tool | Command used | Also looked for, when not on `PATH` |
+|---|---|---|
+| Composer | `composer self-update --no-interaction` | `/usr/local/bin`, `~/.local/bin`, `~/bin` |
+| WP-CLI | `wp cli update --yes` | `/usr/local/bin`, `~/.local/bin`, `~/bin` |
+| Codex CLI | `codex update` | `~/.local/bin`, `/usr/local/bin` |
+| Claude Code | `claude update` | `~/.local/bin` |
+| Rust toolchains | `rustup update` | `$CARGO_HOME/bin`, `~/.cargo/bin` |
+| Flutter | `flutter upgrade` | `~/development/flutter`, `~/develop/flutter`, `~/flutter` |
+| Android SDK packages | `sdkmanager --sdk_root=<SDK> --update` | `$ANDROID_HOME`, `$ANDROID_SDK_ROOT`, `~/Library/Android/sdk`, and `share/android-commandlinetools` under `/opt/homebrew` and `/usr/local` |
+
+A tool that is not on `PATH`, as when the script runs from cron, a scheduler, or
+a desktop launcher, is still found in those locations. Homebrew is found
+the same way, as described above.
+
+Each tool is updated according to how it was installed:
+
+- A copy installed through a package manager (Homebrew, MacPorts, or Nix) is
+  left to that manager and listed as skipped.
+- A copy whose file and directory you can write updates itself as you.
+- A Composer or WP-CLI installed for all users, where root owns the file and
+  every directory above it and you can write none of them, updates through
+  `sudo` or `doas`. It runs with `COMPOSER_ALLOW_SUPERUSER=1` or
+  `--allow-root`, and with `PATH` limited to the trusted system directories, so
+  PHP must be installed there.
+- Any other copy is reported as failed and is never run with administrator
+  rights, because a file your account can change would then run as root. A phar
+  that you own, or that your group can write, in a root-owned directory such as
+  `/usr/local/bin` is the usual case: `sudo chown 0:0 <path>` followed by
+  `sudo chmod go-w <path>` lets the script update it through `sudo`.
+- Codex CLI, Claude Code, Flutter, rustup, and the Android SDK are never run
+  with administrator rights. Their standard input is closed, so that a question
+  cannot stall the run.
+- Rust toolchains live in your own `~/.rustup`, so `rustup update` runs however
+  rustup was installed. When a package manager installed rustup, or you cannot
+  write it, `--no-self-update` leaves rustup itself to that manager.
+- Every SDK directory that holds installed packages is updated once, with its
+  own `cmdline-tools/latest/bin/sdkmanager` where it has one and the one on
+  `PATH` otherwise. Package managers update `sdkmanager` but never the packages
+  it installed. Standard input is closed, so a new SDK licence is declined
+  rather than accepted unseen: accept it with `sdkmanager --licenses`.
+- Files count as Homebrew's only when they belong to the Homebrew the script
+  runs. A second Homebrew, such as an Intel one left in `/usr/local` on an
+  Apple silicon Mac, is named in the summary, and tools inside it update
+  themselves like any other copy.
+
+`--skip-self-updating-tools` leaves them all alone, and `--system-only` skips
+them along with the other additional managers.
 
 ## Version guard
 
@@ -116,7 +182,8 @@ Run the script as your normal user. It requests `sudo` only for the commands tha
 | Option | Effect |
 |---|---|
 | `--system-only` | Update only macOS itself. |
-| `--skip-system-update` | Update only the additional managers. |
+| `--skip-system-update` | Update only the additional managers and the self-updating tools. |
+| `--skip-self-updating-tools` | Do not update Composer, WP-CLI, Codex CLI, Claude Code, Flutter, Rust toolchains, or Android SDK packages. |
 | `--no-cleanup` | Do not remove cached downloads or unused packages. |
 | `--greedy-casks` | Also upgrade Homebrew casks that carry their own updater. |
 | `--allow-major-upgrade` | Permit a major macOS upgrade. On an OCLP Mac it cannot cross the OCLP ceiling. |
