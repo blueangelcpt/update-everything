@@ -5,8 +5,19 @@ All notable changes are documented here. The project uses one repository-wide
 
 ## [Unreleased]
 
+## [2.1.1] - 2026-12-12
+
 ### Added
 
+- Update Composer, WP-CLI, Codex CLI, and Flutter on Linux and macOS through
+  their own updaters, after the package managers. Each is found on `PATH` or at
+  its usual install locations. A copy installed through a package manager is
+  left to that manager. Any other copy updates itself as the caller when the
+  caller can write it, or, for Composer and WP-CLI only, through `sudo` or
+  `doas` when root owns the file and its directory and the caller can write
+  neither. Elevated runs get only the trusted system `PATH`, so a root-owned
+  phar never runs a PHP the caller could change. Any other copy is reported as
+  failed rather than run as root. `--skip-self-updating-tools` skips all four.
 - Open every run with the Update Everything start-up banner: the
   ring-and-tick logo as ASCII art, in the brand colours, beside the version,
   the tagline, the detected operating system and the dry-run mode. Terminals
@@ -26,6 +37,12 @@ All notable changes are documented here. The project uses one repository-wide
 
 ### Fixed
 
+- Find Homebrew when `brew` is not on `PATH`, as happens when a script runs
+  from cron, a systemd timer, launchd, or a desktop launcher. Linux now falls
+  back to `/home/linuxbrew/.linuxbrew/bin/brew` and then
+  `~/.linuxbrew/bin/brew`, and macOS to `/opt/homebrew/bin/brew` and then
+  `/usr/local/bin/brew`, and runs the one found by its full path. Before this
+  change, Homebrew was reported as not installed and skipped.
 - Stop the Windows script hanging at the Patch My PC step. It waited with
   `Start-Process -Wait`, which waits for every process Patch My PC starts, so
   an updated application that relaunched itself kept the script waiting until
@@ -82,6 +99,7 @@ All notable changes are documented here. The project uses one repository-wide
   The summary omits the OCLP and ceiling lines, held-back reasons never name
   it, and `--help` lists `--max-macos-major` only where a ceiling applies.
 - Skip OCLP detection entirely on Apple silicon, which OCLP does not support.
+
 
 ### Documentation
 
@@ -172,6 +190,7 @@ support.
   credentials not persisted, per-job timeouts, and no live operating-system
   updates.
 
-[Unreleased]: https://github.com/blueangelcpt/update-everything/compare/v2.1.0...HEAD
+[Unreleased]: https://github.com/blueangelcpt/update-everything/compare/v2.1.1...HEAD
+[2.1.1]: https://github.com/blueangelcpt/update-everything/compare/v2.1.0...v2.1.1
 [2.1.0]: https://github.com/blueangelcpt/update-everything/releases/tag/v2.1.0
 [2.0.0]: https://github.com/blueangelcpt/update-everything/releases/tag/v2.0.0

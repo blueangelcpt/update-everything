@@ -11,6 +11,9 @@
 # Supported additional managers:
 #   mas (Mac App Store), Homebrew formulae and casks, MacPorts, and Nix.
 #
+# Supported self-updating tools:
+#   Composer, WP-CLI, Codex CLI, and Flutter, through their own updaters.
+#
 # A major macOS upgrade is never installed unless --allow-major-upgrade is
 # given. A macOS version ceiling applies only on a Mac running OpenCore Legacy
 # Patcher, where the installed OCLP version decides the newest macOS release
@@ -18,8 +21,8 @@
 # ceiling and never sees OCLP mentioned in the output.
 #
 # This script intentionally does not update project or language dependencies
-# such as Composer, npm project packages, pip environments, Cargo projects,
-# or application-specific self-updaters.
+# such as a project's Composer packages, npm project packages, pip
+# environments, or Cargo projects.
 #
 # macOS ships GNU bash 3.2, so this script avoids later bash features.
 
@@ -27,7 +30,7 @@ set -uo pipefail
 IFS=$'\n\t'
 
 readonly SCRIPT_NAME="${0##*/}"
-readonly SCRIPT_VERSION="2.1.0"
+readonly SCRIPT_VERSION="2.1.1"
 readonly SYSTEM_COMMAND_PATH="/usr/sbin:/usr/bin:/sbin:/bin:/opt/local/sbin:/opt/local/bin"
 
 # OpenCore Legacy Patcher runs only on Intel Macs, and each generation of it
@@ -41,6 +44,7 @@ readonly OCLP_MAX_MACOS_MAJOR_LEGACY=15
 
 DO_CLEANUP=1
 DO_ADDITIONAL_MANAGERS=1
+DO_SELF_UPDATING_TOOLS=1
 DO_SYSTEM_UPDATE=1
 DO_GREEDY_CASKS=0
 ALLOW_MAJOR_UPGRADE=0
@@ -79,6 +83,15 @@ RESTART_REQUIRED=0
 
 PRIVILEGE_TOOL=""
 
+# Install locations checked when a tool is not on PATH. Installers put tools on
+# PATH only through the user's shell start-up files, so a run from launchd,
+# cron or an Automator action may not find them there. Assigned here rather
+# than read from the environment; the tests point them elsewhere.
+APPLE_SILICON_HOMEBREW_PREFIX="/opt/homebrew"
+LOCAL_PREFIX="/usr/local"
+MACPORTS_PREFIX="/opt/local"
+BREW_COMMAND="brew"
+
 # The task that run_task is executing, and the signal that stopped the run, so
 # that an interrupted run can still say what had finished.
 CURRENT_TASK=""
@@ -99,7 +112,11 @@ managers that are present on this Mac.
 
 Options:
   --system-only            Update only macOS itself.
-  --skip-system-update     Update only the additional managers.
+  --skip-system-update     Update only the additional managers and the
+                           self-updating tools.
+  --skip-self-updating-tools
+                           Do not update Composer, WP-CLI, Codex CLI, or
+                           Flutter.
   --no-cleanup             Do not remove cached downloads or unused packages.
   --greedy-casks           Also upgrade Homebrew casks that update themselves.
   --allow-major-upgrade    Permit an upgrade to a newer major macOS release.
@@ -289,6 +306,10 @@ find_system_command() {
     PATH="$SYSTEM_COMMAND_PATH" command -v "$1" 2>/dev/null
 }
 
+have_system_command() {
+    find_system_command "$1" >/dev/null
+}
+
 run_system_command() {
     local command_path
     command_path="$(find_system_command "$1")"
@@ -324,11 +345,11 @@ run_command() {
 
 run_brew_command() {
     if (( DO_CLEANUP )); then
-        run_command brew "$@"
+        run_command "$BREW_COMMAND" "$@"
     elif (( DRY_RUN )); then
-        print_command env HOMEBREW_NO_INSTALL_CLEANUP=1 brew "$@"
+        print_command env HOMEBREW_NO_INSTALL_CLEANUP=1 "$BREW_COMMAND" "$@"
     else
-        HOMEBREW_NO_INSTALL_CLEANUP=1 brew "$@"
+        HOMEBREW_NO_INSTALL_CLEANUP=1 "$BREW_COMMAND" "$@"
     fi
 }
 
@@ -927,6 +948,29 @@ update_mas() {
     run_command mas upgrade
 }
 
+# Find Homebrew on PATH, or else at its Apple silicon prefix or its Intel
+# prefix, and set BREW_COMMAND. brew sets up its own environment when run by
+# its full path, so its shellenv is not needed. The script never runs as root,
+# so a brew found here runs with the caller's own rights.
+find_homebrew() {
+    local candidate
+
+    if have_command brew; then
+        BREW_COMMAND="brew"
+        return 0
+    fi
+
+    for candidate in "$APPLE_SILICON_HOMEBREW_PREFIX/bin/brew" "$LOCAL_PREFIX/bin/brew"; do
+        if [[ -f "$candidate" && -x "$candidate" ]]; then
+            BREW_COMMAND="$candidate"
+            info "Homebrew is not on PATH; using $candidate."
+            return 0
+        fi
+    done
+
+    return 1
+}
+
 update_homebrew() {
     if is_root; then
         error "Homebrew must not be run as root. Run $SCRIPT_NAME as your normal user instead of with sudo."
@@ -979,6 +1023,215 @@ update_macports() {
 update_nix() {
     run_command nix-channel --update &&
     run_command nix-env --upgrade
+}
+
+# Self-updating tools: Composer, WP-CLI, Codex CLI and Flutter. Each is looked
+# for on PATH and then at its usual install locations, because a run from cron,
+# a scheduler or a desktop launcher may not have a login shell's PATH. A copy
+# installed through a package manager is left to that manager. Any other copy
+# updates itself: as the caller when the caller can write the file and its
+# directory, or, for Composer and WP-CLI only, through sudo or doas when root
+# owns both and the caller can write neither. A copy that is neither is
+# reported as failed, never run with administrator rights.
+
+# Print the absolute path of a command on PATH. Kept apart from have_command
+# so that the tests can stop it from finding the real tools.
+lookup_on_path() {
+    local found
+
+    found="$(command -v "$1" 2>/dev/null)" || return 1
+    [[ "$found" == /* ]] || return 1
+    printf '%s\n' "$found"
+}
+
+# find_tool name candidate...
+# Print the command's path on PATH, or else the first candidate that is an
+# executable file. Empty candidates are ignored.
+find_tool() {
+    local name="$1"
+    local candidate
+    shift
+
+    if lookup_on_path "$name"; then
+        return 0
+    fi
+
+    for candidate in "$@"; do
+        if [[ -n "$candidate" && -f "$candidate" && -x "$candidate" ]]; then
+            printf '%s\n' "$candidate"
+            return 0
+        fi
+    done
+
+    return 1
+}
+
+# Print an absolute path with every symbolic link followed, without
+# readlink -f, which older macOS releases do not have.
+resolve_path() {
+    local path="$1"
+    local target directory
+    local links=0
+
+    while [[ -L "$path" ]]; do
+        links=$((links + 1))
+        (( links <= 40 )) || return 1
+        target="$(run_system_command readlink "$path")" || return 1
+        case "$target" in
+            /*) path="$target" ;;
+            *)  path="${path%/*}/$target" ;;
+        esac
+    done
+
+    directory="$(cd -P "${path%/*}/" 2>/dev/null && pwd)" || return 1
+    printf '%s/%s\n' "${directory%/}" "${path##*/}"
+}
+
+# The caller can replace the file in place.
+tool_is_writable() {
+    local directory="${1%/*}"
+
+    [[ -w "$1" && -w "${directory:-/}" ]]
+}
+
+owned_by_root_and_not_world_writable() {
+    [[ -n "$(run_system_command find "$1" -maxdepth 0 -user 0 ! -perm -0002 -print 2>/dev/null)" ]]
+}
+
+# Root owns the file and its directory and the caller can write neither, so
+# running the file with administrator rights runs nothing the caller could
+# have changed.
+tool_is_root_owned() {
+    local directory="${1%/*}"
+
+    directory="${directory:-/}"
+    [[ ! -w "$1" && ! -w "$directory" ]] &&
+    owned_by_root_and_not_world_writable "$1" &&
+    owned_by_root_and_not_world_writable "$directory"
+}
+
+# report_unupdatable_tool label path [elevate]
+report_unupdatable_tool() {
+    local label="$1"
+    local path="$2"
+    local directory="${2%/*}"
+
+    directory="${directory:-/}"
+    if [[ "${3:-}" != elevate ]]; then
+        error "$label at $path was not updated: you cannot write to it and its directory, and it is never run with administrator rights."
+    elif [[ ! -w "$directory" ]] && owned_by_root_and_not_world_writable "$directory"; then
+        error "$label at $path was not updated: you cannot replace it, and it is not owned by root, so it is not run with administrator rights either. To let this script update it through sudo, make root its owner: sudo chown root $path"
+    else
+        error "$label at $path was not updated: you cannot write to it and its directory, and they are not both owned by root, so it is not run with administrator rights either."
+    fi
+}
+
+# The trusted system PATH has to provide PHP for an elevated PHP tool, so that
+# administrator rights never reach a PHP the caller could have changed.
+require_system_php() {
+    if ! have_system_command php; then
+        error "$1 needs administrator rights to update, but no PHP is installed in a trusted system directory to run it with."
+        return 1
+    fi
+}
+
+# update_composer path resolved-path
+update_composer() {
+    if tool_is_writable "$2"; then
+        run_command "$1" self-update --no-interaction
+    elif tool_is_root_owned "$2"; then
+        require_system_php Composer || return 1
+        as_root env PATH="$SYSTEM_COMMAND_PATH" COMPOSER_ALLOW_SUPERUSER=1 \
+            "$2" self-update --no-interaction
+    else
+        report_unupdatable_tool Composer "$2" elevate
+        return 1
+    fi
+}
+
+# update_wp_cli path resolved-path
+update_wp_cli() {
+    if tool_is_writable "$2"; then
+        run_command "$1" cli update --yes
+    elif tool_is_root_owned "$2"; then
+        require_system_php WP-CLI || return 1
+        as_root env PATH="$SYSTEM_COMMAND_PATH" "$2" cli update --yes --allow-root
+    else
+        report_unupdatable_tool WP-CLI "$2" elevate
+        return 1
+    fi
+}
+
+# update_codex path resolved-path
+# Standard input is closed so that a question cannot stall the run.
+update_codex() {
+    if ! tool_is_writable "$2"; then
+        report_unupdatable_tool "Codex CLI" "$2"
+        return 1
+    fi
+
+    run_command "$1" update < /dev/null
+}
+
+# update_flutter path resolved-path
+update_flutter() {
+    if ! tool_is_writable "$2"; then
+        report_unupdatable_tool Flutter "$2"
+        return 1
+    fi
+
+    run_command "$1" upgrade < /dev/null
+}
+
+# run_self_updating_tool label command update-function candidate...
+run_self_updating_tool() {
+    local label="$1"
+    local name="$2"
+    local update_function="$3"
+    local tool resolved manager
+    shift 3
+
+    if ! tool="$(find_tool "$name" "$@")"; then
+        SKIPPED+=("$label")
+        return 0
+    fi
+
+    resolved="$(resolve_path "$tool")" || resolved="$tool"
+    if manager="$(tool_package_manager "$resolved")"; then
+        SKIPPED+=("$label (installed with $manager, which updates it)")
+        return 0
+    fi
+
+    run_task "$label" "$update_function" "$tool" "$resolved"
+}
+
+# Print the package manager that installed a resolved path, if any. An Intel
+# Homebrew links into /usr/local/bin from the Cellar and Caskroom, so a
+# resolved path inside them is Homebrew's.
+tool_package_manager() {
+    case "$1" in
+        "$APPLE_SILICON_HOMEBREW_PREFIX"/*|"$LOCAL_PREFIX"/Cellar/*|"$LOCAL_PREFIX"/Caskroom/*|"$LOCAL_PREFIX"/Homebrew/*)
+            printf 'Homebrew\n' ;;
+        "$MACPORTS_PREFIX"/*)
+            printf 'MacPorts\n' ;;
+        /nix/*)
+            printf 'Nix\n' ;;
+        *)
+            return 1 ;;
+    esac
+}
+
+run_self_updating_tools() {
+    run_self_updating_tool "Composer" composer update_composer \
+        "$LOCAL_PREFIX/bin/composer" "${HOME:+$HOME/.local/bin/composer}" "${HOME:+$HOME/bin/composer}"
+    run_self_updating_tool "WP-CLI" wp update_wp_cli \
+        "$LOCAL_PREFIX/bin/wp" "${HOME:+$HOME/.local/bin/wp}" "${HOME:+$HOME/bin/wp}"
+    run_self_updating_tool "Codex CLI" codex update_codex \
+        "${HOME:+$HOME/.local/bin/codex}" "$LOCAL_PREFIX/bin/codex"
+    run_self_updating_tool "Flutter" flutter update_flutter \
+        "${HOME:+$HOME/development/flutter/bin/flutter}" \
+        "${HOME:+$HOME/develop/flutter/bin/flutter}" \
+        "${HOME:+$HOME/flutter/bin/flutter}"
 }
 
 print_summary() {
@@ -1091,6 +1344,9 @@ main() {
             --skip-system-update)
                 DO_SYSTEM_UPDATE=0
                 ;;
+            --skip-self-updating-tools)
+                DO_SELF_UPDATING_TOOLS=0
+                ;;
             --no-cleanup)
                 DO_CLEANUP=0
                 ;;
@@ -1194,7 +1450,7 @@ main() {
             SKIPPED+=("Mac App Store (mas is not installed)")
         fi
 
-        if have_command brew; then
+        if find_homebrew; then
             run_task "Homebrew formulae and casks" update_homebrew
         else
             SKIPPED+=("Homebrew")
@@ -1214,6 +1470,14 @@ main() {
             run_task "Nix packages" update_nix
         else
             SKIPPED+=("Nix")
+        fi
+
+        # After the package managers, so that a tool one of them manages is
+        # already up to date.
+        if (( DO_SELF_UPDATING_TOOLS )); then
+            run_self_updating_tools
+        else
+            SKIPPED+=("Self-updating tools (--skip-self-updating-tools)")
         fi
     else
         SKIPPED+=("Additional package managers (--system-only)")

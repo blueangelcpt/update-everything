@@ -1,8 +1,9 @@
 # Linux updater
 
-`update-everything.sh` version 2.1.0 updates one detected native system package
+`update-everything.sh` version 2.1.1 updates one detected native system package
 manager, then Snap, user and system Flatpak installations, and Linuxbrew when
-they are present. One manager failing does not stop unrelated managers.
+they are present, and finally Composer, WP-CLI, Codex CLI, and Flutter through
+their own updaters. One manager failing does not stop unrelated managers.
 
 Run the script as a normal user. Whole-script root execution is refused; only
 individual system operations are elevated through a trusted `sudo` or `doas`
@@ -14,7 +15,8 @@ system-owned locations rather than the caller's `PATH`.
 | Option | Effect |
 |---|---|
 | `--system-only` | Update only the native system package manager. |
-| `--skip-system-update` | Update only Snap, Flatpak, and Homebrew. Cannot be combined with `--system-only`. |
+| `--skip-system-update` | Update only Snap, Flatpak, Homebrew, and the self-updating tools. Cannot be combined with `--system-only`. |
+| `--skip-self-updating-tools` | Do not update Composer, WP-CLI, Codex CLI, or Flutter. |
 | `--no-cleanup` | Skip unused-dependency and package-cache cleanup. |
 | `--include-phased-updates` | Install APT updates that are still being phased in. Held back and reported by default. |
 | `--dry-run` | Detect managers and print mutating commands without running them or prompting for elevation. |
@@ -24,9 +26,16 @@ system-owned locations rather than the caller's `PATH`.
 `--skip-system-update` skips native-manager detection and the up-front
 privilege check, so nothing prompts at the start. Flatpak user installations
 and Homebrew run without privileges. Snap and system-wide Flatpak updates are
-still elevated per command, so `sudo` or `doas` prompts when the script
+still elevated per command, as are a root-owned Composer and WP-CLI, so `sudo`
+or `doas` prompts when the script
 reaches them (or uses a cached credential). If neither tool is available, those
 updates are reported as failed and the others still run.
+
+Homebrew is found on `PATH` first. Its installer adds `brew` to `PATH` only
+through shell start-up files, so a run from cron, a systemd timer, or a desktop
+launcher might not see it there. When `brew` is not on `PATH`, the script looks
+in Homebrew's standard Linux locations, `/home/linuxbrew/.linuxbrew/bin/brew`
+and then `~/.linuxbrew/bin/brew`, and runs the one it finds by its full path.
 
 APT uses `upgrade --with-new-pkgs`: required new dependencies may be installed,
 but existing packages are not removed by the upgrade itself. The optional
@@ -53,6 +62,42 @@ reboots the system. NixOS flake updates update `/etc/nixos/flake.lock` before
 rebuilding, so that system configuration should be backed up or version
 controlled.
 
+## Self-updating tools
+
+After the package managers, the script updates these tools through their own
+updaters:
+
+| Tool | Command used | Also looked for, when not on `PATH` |
+|---|---|---|
+| Composer | `composer self-update --no-interaction` | `/usr/local/bin`, `~/.local/bin`, `~/bin` |
+| WP-CLI | `wp cli update --yes` | `/usr/local/bin`, `~/.local/bin`, `~/bin` |
+| Codex CLI | `codex update` | `~/.local/bin`, `/usr/local/bin` |
+| Flutter | `flutter upgrade` | `~/develop/flutter`, `~/development/flutter`, `~/flutter` |
+
+A tool that is not on `PATH`, as when the script runs from cron, a scheduler, or
+a desktop launcher, is still found in those locations. Homebrew is found
+the same way, as described above.
+
+Each tool is updated according to how it was installed:
+
+- A copy installed through a package manager (Homebrew, Snap, Flatpak, Nix, or
+  the distribution's own packages, which own `/usr` outside `/usr/local`) is
+  left to that manager and listed as skipped.
+- A copy whose file and directory you can write updates itself as you.
+- A Composer or WP-CLI installed for all users, where root owns the file and its
+  directory and you can write neither, updates through `sudo` or `doas`. It runs
+  with `COMPOSER_ALLOW_SUPERUSER=1` or `--allow-root`, and with `PATH` limited
+  to the trusted system directories, so PHP must be installed there.
+- Any other copy is reported as failed and is never run with administrator
+  rights, because a file your account can change would then run as root. A phar
+  that you own in a root-owned directory such as `/usr/local/bin` is the usual
+  case: `sudo chown root <path>` lets the script update it through `sudo`.
+- Codex CLI and Flutter are never run with administrator rights. Their standard
+  input is closed, so that a question cannot stall the run.
+
+`--skip-self-updating-tools` leaves all four alone, and `--system-only` skips
+them along with the other additional managers.
+
 ## Exit codes
 
 | Code | Meaning |
@@ -73,7 +118,9 @@ command as well and stops it.
 ## Validation limits
 
 The safe shell suite covers options, exit codes, signal handling, root and privilege behavior,
-manager selection and fallback, immutable-system precedence, cleanup, phased
+manager selection and fallback, immutable-system precedence, Homebrew
+discovery off `PATH`, self-updating tool discovery, ownership and elevation
+rules, cleanup, phased
 APT arguments, kept-back package parsing, failure isolation, summaries, quoted
 paths, dry runs, and reboot notices. Every test replaces command discovery and
 execution with shell functions, so no test can reach a real package manager.
