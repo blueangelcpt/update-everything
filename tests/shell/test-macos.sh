@@ -20,6 +20,8 @@ APPLE_SILICON_HOMEBREW_PREFIX=/nonexistent/update-everything-tests/homebrew
 # shellcheck source=tests/shell/self-updating-tools.sh
 . "$TEST_DIR/self-updating-tools.sh"
 
+PLATFORM_ONLY_TOOLS='CocoaPods|'
+
 set_fake_homebrew_prefix() {
     APPLE_SILICON_HOMEBREW_PREFIX="$1"
     HOMEBREW_PREFIX_IN_USE="$1"
@@ -653,10 +655,167 @@ run_test 'held-back summary and manager failure isolation' test_held_back_summar
 run_test 'SIGINT prints the summary and exits 130' test_sigint_prints_summary_and_exits_130
 run_test 'SIGTERM prints the summary and exits 143' test_sigterm_prints_summary_and_exits_143
 run_test 'start-up banner forms, alignment and colour' test_start_up_banner
+# make_fake_ruby path user-gem-dir gem-dir
+# A Ruby that answers update_cocoapods' one question, giving a gem command
+# beside itself named the way RbConfig names it, and that gem command, which
+# exits 99 if it is ever run.
+make_fake_ruby() {
+    local gem
+    gem="${1%/*}/$(basename "$1" | sed 's/^ruby/gem/')"
+    mkdir -p "${1%/*}" || return 1
+    printf '#!/bin/sh\nprintf "%%s\\n" %q %q %q\n' "$gem" "$2" "$3" > "$1" &&
+    chmod +x "$1" &&
+    make_fake_tool "$gem"
+}
+
+# make_fake_pod path shebang
+make_fake_pod() {
+    mkdir -p "${1%/*}" &&
+    printf '#!%s\nexit 99\n' "$2" > "$1" &&
+    chmod +x "$1"
+}
+
+test_cocoapods_user_gem_updates_with_its_own_ruby() {
+    local output ruby user_dir
+    make_fake_tool_root || return 1
+    ruby="$FAKE_ROOT/ports/bin/ruby3.4"
+    user_dir="$HOME/.local/share/gem/ruby/3.4.0"
+    make_fake_ruby "$ruby" "$user_dir" "$FAKE_ROOT/ports/lib/ruby3.4/gems/3.4.0" || return 1
+    make_fake_pod "$user_dir/bin/pod" "$ruby" || return 1
+    reset_task_lists; DRY_RUN=1
+
+    # Found off PATH in the per-user gem directory, and updated with the gem
+    # command of the Ruby its first line names.
+    run_self_updating_tool CocoaPods pod update_cocoapods \
+        "$HOME"/.local/share/gem/ruby/*/bin/pod "$HOME"/.gem/ruby/*/bin/pod > "$FAKE_ROOT/out" 2>&1
+    output="$(cat "$FAKE_ROOT/out")"
+    assert_contains "$output" "$(printf '%q %q' "$ruby" "$FAKE_ROOT/ports/bin/gem3.4") update --user-install --no-document cocoapods" || return 1
+    assert_not_contains "$output" 'sudo' || return 1
+    assert_equal 'CocoaPods' "${PLANNED[*]}"
+}
+
+test_cocoapods_in_a_ruby_the_caller_owns_updates_in_place() {
+    local output ruby
+    make_fake_tool_root || return 1
+    ruby="$HOME/.rbenv/versions/3.3.0/bin/ruby"
+    mkdir -p "$HOME/.rbenv/versions/3.3.0/lib/ruby/gems/3.3.0" || return 1
+    make_fake_ruby "$ruby" "$HOME/.gem/ruby/3.3.0" "$HOME/.rbenv/versions/3.3.0/lib/ruby/gems/3.3.0" || return 1
+    make_fake_pod "$HOME/.rbenv/versions/3.3.0/bin/pod" '/usr/bin/env ruby' || return 1
+    lookup_on_path() {
+        case "$1" in
+            pod) printf '%s\n' "$HOME/.rbenv/versions/3.3.0/bin/pod" ;;
+            ruby) printf '%s\n' "$HOME/.rbenv/versions/3.3.0/bin/ruby" ;;
+            *) return 1 ;;
+        esac
+    }
+    reset_task_lists; DRY_RUN=1
+
+    run_self_updating_tool CocoaPods pod update_cocoapods > "$FAKE_ROOT/out" 2>&1
+    output="$(cat "$FAKE_ROOT/out")"
+    assert_contains "$output" "$(printf '%q %q' "$ruby" "${ruby%/*}/gem") update --no-document cocoapods" || return 1
+    assert_not_contains "$output" '--user-install' || return 1
+    assert_equal 'CocoaPods' "${PLANNED[*]}"
+}
+
+test_cocoapods_behind_a_version_manager_shim_updates_its_target() {
+    local output manager ruby_bin
+    make_fake_tool_root || return 1
+    ruby_bin="$HOME/.rbenv/versions/3.3.0/bin"
+    mkdir -p "$HOME/.rbenv/versions/3.3.0/lib/ruby/gems/3.3.0" || return 1
+    make_fake_ruby "$ruby_bin/ruby" "$HOME/.gem/ruby/3.3.0" "$HOME/.rbenv/versions/3.3.0/lib/ruby/gems/3.3.0" || return 1
+    make_fake_pod "$ruby_bin/pod" '/usr/bin/env ruby' || return 1
+    # The shim on PATH names bash, as rbenv's shims do, and rbenv answers
+    # which pod it runs.
+    make_fake_pod "$HOME/.rbenv/shims/pod" '/usr/bin/env bash' || return 1
+    manager="$FAKE_ROOT/rbenv"
+    {
+        printf '#!/bin/sh\n'
+        # shellcheck disable=SC2016  # written for the fake rbenv to expand
+        printf '[ "$1 $2" = "which pod" ] && printf "%%s\\n" %q\n' "$ruby_bin/pod"
+    } > "$manager" && chmod +x "$manager" || return 1
+    lookup_on_path() {
+        case "$1" in
+            pod) printf '%s\n' "$HOME/.rbenv/shims/pod" ;;
+            rbenv) printf '%s\n' "$FAKE_ROOT/rbenv" ;;
+            ruby) printf '%s\n' "$HOME/.rbenv/versions/3.3.0/bin/ruby" ;;
+            *) return 1 ;;
+        esac
+    }
+    reset_task_lists; DRY_RUN=1
+
+    run_self_updating_tool CocoaPods pod update_cocoapods > "$FAKE_ROOT/out" 2>&1
+    output="$(cat "$FAKE_ROOT/out")"
+    assert_contains "$output" "$(printf '%q %q' "$ruby_bin/ruby" "$ruby_bin/gem") update --no-document cocoapods" || return 1
+    assert_equal 'CocoaPods' "${PLANNED[*]}" || return 1
+
+    # A shim whose manager cannot be found is reported, not guessed at.
+    lookup_on_path() { [[ "$1" == pod ]] && printf '%s\n' "$HOME/.rbenv/shims/pod"; }
+    reset_task_lists
+    run_self_updating_tool CocoaPods pod update_cocoapods > "$FAKE_ROOT/out" 2>&1
+    assert_contains "$(cat "$FAKE_ROOT/out")" 'directly or through rbenv, asdf, or mise' || return 1
+    assert_equal 'CocoaPods (exit 1)' "${FAILED[*]}"
+}
+
+test_cocoapods_for_every_user_is_never_elevated() {
+    local output ruby
+    make_fake_tool_root || return 1
+    ruby="$FAKE_ROOT/system/bin/ruby"
+    make_fake_ruby "$ruby" "$HOME/.gem/ruby/2.6.0" /nonexistent/update-everything-tests/system-gems || return 1
+    make_fake_pod "$LOCAL_PREFIX/bin/pod" "$ruby" || return 1
+    lookup_on_path() { [[ "$1" == pod ]] && printf '%s\n' "$LOCAL_PREFIX/bin/pod"; }
+    reset_task_lists; DRY_RUN=1
+
+    run_self_updating_tool CocoaPods pod update_cocoapods > "$FAKE_ROOT/out" 2>&1
+    output="$(cat "$FAKE_ROOT/out")"
+    assert_contains "$output" 'gems are never updated with administrator rights' || return 1
+    assert_contains "$output" 'gem install --user-install cocoapods' || return 1
+    assert_not_contains "$output" '[DRY-RUN]' || return 1
+    assert_equal 'CocoaPods (exit 1)' "${FAILED[*]}"
+}
+
+test_cocoapods_without_a_ruby_fails_clearly() {
+    local output
+    make_fake_tool_root || return 1
+    make_fake_pod "$HOME/.gem/ruby/3.4.0/bin/pod" /bin/sh || return 1
+    reset_task_lists; DRY_RUN=1
+
+    run_self_updating_tool CocoaPods pod update_cocoapods "$HOME"/.gem/ruby/*/bin/pod > "$FAKE_ROOT/out" 2>&1
+    output="$(cat "$FAKE_ROOT/out")"
+    assert_contains "$output" 'does not name a Ruby that could be found' || return 1
+    assert_equal 'CocoaPods (exit 1)' "${FAILED[*]}"
+}
+
+test_cocoapods_from_homebrew_or_macports_is_left_to_them() {
+    make_fake_tool_root || return 1
+    set_fake_homebrew_prefix "$FAKE_ROOT/homebrew"
+    make_fake_pod "$FAKE_ROOT/homebrew/Cellar/cocoapods/1.17.0/bin/pod" "$FAKE_ROOT/homebrew/opt/ruby/bin/ruby" || return 1
+    mkdir -p "$FAKE_ROOT/homebrew/bin" || return 1
+    ln -s ../Cellar/cocoapods/1.17.0/bin/pod "$FAKE_ROOT/homebrew/bin/pod" || return 1
+    lookup_on_path() { [[ "$1" == pod ]] && printf '%s\n' "$FAKE_ROOT/homebrew/bin/pod"; }
+    reset_task_lists; DRY_RUN=1
+
+    run_self_updating_tool CocoaPods pod update_cocoapods > "$FAKE_ROOT/out" 2>&1
+    assert_equal 'CocoaPods (installed with Homebrew, which updates it)' "${SKIPPED[*]}" || return 1
+
+    MACPORTS_PREFIX="$FAKE_ROOT/macports"
+    make_fake_pod "$MACPORTS_PREFIX/bin/pod" "$MACPORTS_PREFIX/bin/ruby3.4" || return 1
+    lookup_on_path() { [[ "$1" == pod ]] && printf '%s\n' "$MACPORTS_PREFIX/bin/pod"; }
+    reset_task_lists
+    run_self_updating_tool CocoaPods pod update_cocoapods > "$FAKE_ROOT/out" 2>&1
+    assert_equal 'CocoaPods (installed with MacPorts, which updates it)' "${SKIPPED[*]}" || return 1
+    assert_equal 0 "${#PLANNED[@]}"
+}
+
 run_test 'Homebrew is found off PATH on Apple silicon and Intel' test_homebrew_found_off_path_on_both_architectures
 run_test 'macOS tools are attributed to their package manager' test_macos_tool_package_managers
 run_test 'a second, unused Homebrew is named in the summary' test_second_homebrew_is_named_in_the_summary
 run_test '--skip-self-updating-tools skips the tools' test_skip_self_updating_tools_option
+run_test 'a CocoaPods user gem updates with its own Ruby' test_cocoapods_user_gem_updates_with_its_own_ruby
+run_test 'CocoaPods in a Ruby the caller owns updates in place' test_cocoapods_in_a_ruby_the_caller_owns_updates_in_place
+run_test 'CocoaPods behind a version manager shim updates its target' test_cocoapods_behind_a_version_manager_shim_updates_its_target
+run_test 'CocoaPods installed for every user is never elevated' test_cocoapods_for_every_user_is_never_elevated
+run_test 'CocoaPods without a Ruby on its first line fails clearly' test_cocoapods_without_a_ruby_fails_clearly
+run_test 'CocoaPods from Homebrew or MacPorts is left to them' test_cocoapods_from_homebrew_or_macports_is_left_to_them
 run_self_updating_tool_tests
 
 finish_tests

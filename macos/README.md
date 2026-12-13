@@ -21,6 +21,7 @@ version does not support.
 | Claude Code | `claude update` |
 | Rust toolchains | `rustup update` |
 | Flutter | `flutter upgrade` |
+| CocoaPods | `gem update --user-install cocoapods` |
 | Android SDK packages | `sdkmanager --update`, for each SDK directory |
 
 A manager that is not installed is reported as skipped, not as a failure. One manager failing does not stop the others.
@@ -44,6 +45,7 @@ updaters:
 | Claude Code | `claude update` | `~/.local/bin` |
 | Rust toolchains | `rustup update` | `$CARGO_HOME/bin`, `~/.cargo/bin` |
 | Flutter | `flutter upgrade` | `~/development/flutter`, `~/develop/flutter`, `~/flutter` |
+| CocoaPods | `gem update --user-install cocoapods`, with the `gem` of the Ruby that runs `pod` | `~/.local/share/gem/ruby/*/bin`, `~/.gem/ruby/*/bin` |
 | Android SDK packages | `sdkmanager --sdk_root=<SDK> --update` | `$ANDROID_HOME`, `$ANDROID_SDK_ROOT`, `~/Library/Android/sdk`, and `share/android-commandlinetools` under `/opt/homebrew` and `/usr/local` |
 
 A tool that is not on `PATH`, as when the script runs from cron, a scheduler, or
@@ -65,12 +67,21 @@ Each tool is updated according to how it was installed:
   that you own, or that your group can write, in a root-owned directory such as
   `/usr/local/bin` is the usual case: `sudo chown 0:0 <path>` followed by
   `sudo chmod go-w <path>` lets the script update it through `sudo`.
-- Codex CLI, Claude Code, Flutter, rustup, and the Android SDK are never run
-  with administrator rights. Their standard input is closed, so that a question
-  cannot stall the run.
+- Codex CLI, Claude Code, Flutter, CocoaPods, rustup, and the Android SDK are
+  never run with administrator rights. Their standard input is closed, so that
+  a question cannot stall the run.
 - Rust toolchains live in your own `~/.rustup`, so `rustup update` runs however
   rustup was installed. When a package manager installed rustup, or you cannot
   write it, `--no-self-update` leaves rustup itself to that manager.
+- CocoaPods installed with `gem install` is updated with the `gem` command of
+  the Ruby named on the first line of its `pod` script, such as MacPorts'
+  `gem3.4` for MacPorts' `ruby3.4`. Behind an rbenv, asdf, or mise shim, the
+  manager names the `pod` script it runs. A per-user gem updates with
+  `--user-install`, and one in a Ruby you own, such as an rbenv or asdf Ruby,
+  updates in place. Gems installed for every user are never updated with
+  administrator rights; reinstalling with `gem install --user-install
+  cocoapods` lets the script update them. CocoaPods from Homebrew or MacPorts
+  is left to them.
 - Every SDK directory that holds installed packages is updated once, with its
   own `cmdline-tools/latest/bin/sdkmanager` where it has one and the one on
   `PATH` otherwise. Package managers update `sdkmanager` but never the packages
@@ -183,7 +194,7 @@ Run the script as your normal user. It requests `sudo` only for the commands tha
 |---|---|
 | `--system-only` | Update only macOS itself. |
 | `--skip-system-update` | Update only the additional managers and the self-updating tools. |
-| `--skip-self-updating-tools` | Do not update Composer, WP-CLI, Codex CLI, Claude Code, Flutter, Rust toolchains, or Android SDK packages. |
+| `--skip-self-updating-tools` | Do not update Composer, WP-CLI, Codex CLI, Claude Code, Flutter, CocoaPods, Rust toolchains, or Android SDK packages. |
 | `--no-cleanup` | Do not remove cached downloads or unused packages. |
 | `--greedy-casks` | Also upgrade Homebrew casks that carry their own updater. |
 | `--allow-major-upgrade` | Permit a major macOS upgrade. On an OCLP Mac it cannot cross the OCLP ceiling. |

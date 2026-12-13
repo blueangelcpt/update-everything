@@ -9,6 +9,8 @@
 # already sourced its script, and defines:
 #
 #   set_fake_homebrew_prefix DIR   point the script's Homebrew prefix at DIR
+#   PLATFORM_ONLY_TOOLS            the platform's own tools, each followed by
+#                                  "|", which it runs after Flutter
 #
 # No test runs a tool: each fake tool exits 99 if it is ever started, and every
 # update is checked through the dry-run printer or a stand-in function.
@@ -146,7 +148,7 @@ test_writable_tools_update_themselves_as_the_caller() {
     assert_not_contains "$(cat "$FAKE_ROOT/out")" '--allow-root' || return 1
     assert_equal 'Composer|WP-CLI|Codex CLI|Claude Code|Rust toolchains (rustup)|Flutter' "$(IFS='|'; printf '%s' "${PLANNED[*]}")" || return 1
     assert_equal 0 "${#FAILED[@]}" || return 1
-    assert_equal 'Android SDK packages' "$(IFS='|'; printf '%s' "${SKIPPED[*]}")"
+    assert_equal "${PLATFORM_ONLY_TOOLS}Android SDK packages" "$(IFS='|'; printf '%s' "${SKIPPED[*]}")"
 }
 
 test_absent_tools_are_recorded_as_skipped() {
@@ -154,7 +156,7 @@ test_absent_tools_are_recorded_as_skipped() {
     reset_task_lists; DRY_RUN=1
 
     run_self_updating_tools > "$FAKE_ROOT/out" 2>&1
-    assert_equal 'Composer|WP-CLI|Codex CLI|Claude Code|Rust toolchains (rustup)|Flutter|Android SDK packages' "$(IFS='|'; printf '%s' "${SKIPPED[*]}")" || return 1
+    assert_equal "Composer|WP-CLI|Codex CLI|Claude Code|Rust toolchains (rustup)|Flutter|${PLATFORM_ONLY_TOOLS}Android SDK packages" "$(IFS='|'; printf '%s' "${SKIPPED[*]}")" || return 1
     assert_equal 0 "${#PLANNED[@]}"
 }
 
