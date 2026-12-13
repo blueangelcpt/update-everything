@@ -12,8 +12,9 @@
 #   mas (Mac App Store), Homebrew formulae and casks, MacPorts, and Nix.
 #
 # Supported self-updating tools:
-#   Composer, WP-CLI, Codex CLI, Claude Code, Flutter, Rust toolchains through
-#   rustup, and Android SDK packages through sdkmanager.
+#   Composer, WP-CLI, Codex CLI, Claude Code, Flutter, CocoaPods installed as a
+#   Ruby gem, Rust toolchains through rustup, and Android SDK packages through
+#   sdkmanager.
 #
 # A major macOS upgrade is never installed unless --allow-major-upgrade is
 # given. A macOS version ceiling applies only on a Mac running OpenCore Legacy
@@ -120,8 +121,8 @@ Options:
                            self-updating tools.
   --skip-self-updating-tools
                            Do not update Composer, WP-CLI, Codex CLI, Claude
-                           Code, Flutter, Rust toolchains, or Android SDK
-                           packages.
+                           Code, Flutter, CocoaPods, Rust toolchains, or
+                           Android SDK packages.
   --no-cleanup             Do not remove cached downloads or unused packages.
   --greedy-casks           Also upgrade Homebrew casks that update themselves.
   --allow-major-upgrade    Permit an upgrade to a newer major macOS release.
@@ -1082,8 +1083,8 @@ update_nix() {
     run_command nix-env --upgrade
 }
 
-# Self-updating tools: Composer, WP-CLI, Codex CLI, Claude Code, rustup and
-# Flutter, then the Android SDK. Each is looked
+# Self-updating tools: Composer, WP-CLI, Codex CLI, Claude Code, rustup,
+# Flutter and CocoaPods, then the Android SDK. Each is looked
 # for on PATH and then at its usual install locations, because a run from cron,
 # a scheduler or a desktop launcher may not have a login shell's PATH. A copy
 # installed through a package manager is left to that manager. Any other copy
@@ -1316,6 +1317,76 @@ update_rustup() {
     fi
 }
 
+# CocoaPods installed with `gem install` is updated with the gem command of the
+# Ruby that runs it, which the first line of its pod script names: MacPorts'
+# gem3.4 for MacPorts' ruby3.4, rbenv's own gem for an rbenv Ruby, and so on.
+
+# cocoapods_ruby pod-script
+# Print the Ruby named on the script's first line, directly or through env.
+cocoapods_ruby() {
+    local line interpreter
+
+    IFS= read -r line < "$1" || return 1
+    [[ "$line" == '#!'* ]] || return 1
+    line="${line#??}"
+    line="${line#"${line%%[![:space:]]*}"}"
+    interpreter="${line%%[[:space:]]*}"
+    if [[ "${interpreter##*/}" == env ]]; then
+        line="${line#"$interpreter"}"
+        line="${line#"${line%%[![:space:]]*}"}"
+        interpreter="${line%%[[:space:]]*}"
+        interpreter="$(lookup_on_path "$interpreter")" || return 1
+    fi
+    case "${interpreter##*/}" in
+        ruby|ruby[0-9]*) ;;
+        *) return 1 ;;
+    esac
+    [[ -f "$interpreter" && -x "$interpreter" ]] || return 1
+    printf '%s\n' "$interpreter"
+}
+
+# update_cocoapods path resolved-path
+# A gem in the caller's own gem directory updates with --user-install, and one
+# in a Ruby the caller owns, such as an rbenv or asdf Ruby, updates in place.
+# Gems installed for every user are never updated with administrator rights.
+update_cocoapods() {
+    local ruby info gem user_dir gem_dir
+
+    if ! ruby="$(cocoapods_ruby "$2")"; then
+        error "CocoaPods at $2 was not updated: its first line does not name a Ruby that could be found."
+        return 1
+    fi
+    # The gem command, the per-user gem directory and the default gem
+    # directory of that Ruby, one per line.
+    if ! info="$("$ruby" -e 'require "rbconfig"; c = RbConfig::CONFIG; puts File.join(c["bindir"], c["ruby_install_name"].sub(/\Aruby/, "gem")), Gem.user_dir, Gem.dir' 2>/dev/null)"; then
+        error "CocoaPods at $2 was not updated: its Ruby, $ruby, did not run."
+        return 1
+    fi
+    gem="${info%%$'\n'*}"
+    info="${info#*$'\n'}"
+    user_dir="${info%%$'\n'*}"
+    gem_dir="${info#*$'\n'}"
+    if [[ ! -f "$gem" ]]; then
+        error "CocoaPods at $2 was not updated: its Ruby, $ruby, has no gem command at $gem."
+        return 1
+    fi
+    user_dir="$(cd -P "$user_dir" 2>/dev/null && pwd)" || user_dir="${info%%$'\n'*}"
+
+    case "$2" in
+        "$user_dir"/*)
+            run_command "$ruby" "$gem" update --user-install --no-document cocoapods < /dev/null
+            ;;
+        *)
+            if [[ -d "$gem_dir" && -w "$gem_dir" ]]; then
+                run_command "$ruby" "$gem" update --no-document cocoapods < /dev/null
+            else
+                error "CocoaPods at $2 was not updated: it is installed in $gem_dir, which you cannot write to, and gems are never updated with administrator rights. Installing it with \`gem install --user-install cocoapods\` lets this script update it."
+                return 1
+            fi
+            ;;
+    esac
+}
+
 # run_found_tool policy label command update-function candidate...
 # A tool a package manager installed is skipped when policy is "skip-managed",
 # and is passed to the update function along with that manager's name when
@@ -1439,6 +1510,11 @@ run_self_updating_tools() {
         "${HOME:+$HOME/development/flutter/bin/flutter}" \
         "${HOME:+$HOME/develop/flutter/bin/flutter}" \
         "${HOME:+$HOME/flutter/bin/flutter}"
+    # The user gem directories are named after the Ruby version, so each is
+    # matched with a pattern; one that matches nothing stays a missing path.
+    run_self_updating_tool "CocoaPods" pod update_cocoapods \
+        "${HOME:-/nonexistent}"/.local/share/gem/ruby/*/bin/pod \
+        "${HOME:-/nonexistent}"/.gem/ruby/*/bin/pod
     run_android_sdk_updates "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}" \
         "${HOME:+$HOME/Library/Android/sdk}" \
         "$APPLE_SILICON_HOMEBREW_PREFIX/share/android-commandlinetools" \

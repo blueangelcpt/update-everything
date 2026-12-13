@@ -19,6 +19,8 @@ LINUXBREW_PREFIX=/nonexistent/update-everything-tests/linuxbrew
 # shellcheck source=tests/shell/self-updating-tools.sh
 . "$TEST_DIR/self-updating-tools.sh"
 
+PLATFORM_ONLY_TOOLS=''
+
 set_fake_homebrew_prefix() {
     LINUXBREW_PREFIX="$1"
     HOMEBREW_PREFIX_IN_USE="$1"

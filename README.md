@@ -320,8 +320,8 @@ When installed, the script also updates:
 - MacPorts ports
 - Nix packages installed in a user profile
 
-It then updates Composer, WP-CLI, Codex CLI, Claude Code, Flutter, Rust toolchains, and Android SDK packages through their own
-updaters. See [Self-updating tools](#self-updating-tools).
+It then updates Composer, WP-CLI, Codex CLI, Claude Code, Flutter, CocoaPods, Rust toolchains, and Android SDK packages
+through their own updaters. See [Self-updating tools](#self-updating-tools).
 
 Homebrew is the macOS counterpart of Chocolatey and Scoop, and MacPorts is the other established equivalent. `--greedy-casks` adds `brew upgrade --cask --greedy`, which also refreshes casks that carry their own updater; that is the closest macOS equivalent of the Patch My PC Home Updater. It is not the default, because it re-downloads applications that would have updated themselves.
 
@@ -429,8 +429,8 @@ Options:
                            self-updating tools.
   --skip-self-updating-tools
                            Do not update Composer, WP-CLI, Codex CLI, Claude
-                           Code, Flutter, Rust toolchains, or Android SDK
-                           packages.
+                           Code, Flutter, CocoaPods, Rust toolchains, or
+                           Android SDK packages.
   --no-cleanup             Do not remove cached downloads or unused packages.
   --greedy-casks           Also upgrade Homebrew casks that update themselves.
   --allow-major-upgrade    Permit an upgrade to a newer major macOS release.
@@ -477,8 +477,8 @@ Examples:
 6. Updates Homebrew, upgrades formulae and casks, and cleans up unless `--no-cleanup` is given.
 7. Runs `port selfupdate` and upgrades outdated MacPorts ports, then removes inactive ports.
 8. Updates Nix channels and packages in a user profile.
-9. Updates Composer, WP-CLI, Codex CLI, Claude Code, Flutter, Rust toolchains, and Android SDK packages through their own updaters
-   unless `--skip-self-updating-tools` is given.
+9. Updates Composer, WP-CLI, Codex CLI, Claude Code, Flutter, CocoaPods, Rust toolchains, and Android SDK packages through
+   their own updaters unless `--skip-self-updating-tools` is given.
 10. Continues with the remaining managers if one of them fails.
 11. Prints a summary, any restart notice, and the OCLP root-patch reminder where it applies.
 
@@ -495,6 +495,7 @@ through their own updaters:
 | Claude Code | `claude update` | `~/.local/bin` |
 | Rust toolchains | `rustup update` | `$CARGO_HOME/bin`, `~/.cargo/bin` |
 | Flutter | `flutter upgrade` | `~/develop/flutter`, `~/development/flutter`, `~/flutter`; macOS checks `~/development/flutter` first |
+| CocoaPods (macOS) | `gem update --user-install cocoapods`, with the `gem` of the Ruby that runs `pod` | The per-user gem directories `~/.local/share/gem/ruby/*/bin` and `~/.gem/ruby/*/bin` |
 | Android SDK packages | `sdkmanager --sdk_root=<SDK> --update` | `$ANDROID_HOME`, `$ANDROID_SDK_ROOT`, `~/Android/Sdk`, Linuxbrew's `share/android-commandlinetools` on Linux; `$ANDROID_HOME`, `$ANDROID_SDK_ROOT`, `~/Library/Android/sdk`, and `share/android-commandlinetools` under `/opt/homebrew` and `/usr/local` on macOS |
 
 A tool that is not on `PATH`, as when the script runs from cron, a scheduler, or
@@ -519,12 +520,20 @@ Each tool is updated according to how it was installed:
   that you own, or that your group can write, in a root-owned directory such as
   `/usr/local/bin` is the usual case: `sudo chown 0:0 <path>` followed by
   `sudo chmod go-w <path>` lets the script update it through `sudo`.
-- Codex CLI, Claude Code, Flutter, rustup, and the Android SDK are never run
-  with administrator rights. Their standard input is closed, so that a question
-  cannot stall the run.
+- Codex CLI, Claude Code, Flutter, CocoaPods, rustup, and the Android SDK are
+  never run with administrator rights. Their standard input is closed, so that
+  a question cannot stall the run.
 - Rust toolchains live in your own `~/.rustup`, so `rustup update` runs however
   rustup was installed. When a package manager installed rustup, or you cannot
   write it, `--no-self-update` leaves rustup itself to that manager.
+- CocoaPods installed with `gem install` is updated with the `gem` command of
+  the Ruby named on the first line of its `pod` script, such as MacPorts'
+  `gem3.4` for MacPorts' `ruby3.4`. A per-user gem updates with
+  `--user-install`, and one in a Ruby you own, such as an rbenv or asdf Ruby,
+  updates in place. Gems installed for every user are never updated with
+  administrator rights; reinstalling with `gem install --user-install
+  cocoapods` lets the script update them. CocoaPods from Homebrew or MacPorts
+  is left to them.
 - Every SDK directory that holds installed packages is updated once, with its
   own `cmdline-tools/latest/bin/sdkmanager` where it has one and the one on
   `PATH` otherwise. Package managers update `sdkmanager` but never the packages

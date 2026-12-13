@@ -5,6 +5,15 @@ All notable changes are documented here. The project uses one repository-wide
 
 ## [Unreleased]
 
+### Added
+
+- Update CocoaPods on macOS when it was installed with `gem install`, using
+  the `gem` command of the Ruby named on the first line of its `pod` script:
+  `--user-install` for a per-user gem, in place for a Ruby the caller owns.
+  Gems installed for every user are reported rather than updated with
+  administrator rights, and CocoaPods from Homebrew or MacPorts is left to
+  them. The per-user gem directories are searched when `pod` is not on `PATH`.
+
 ## [2.1.1] - 2026-12-12
 
 ### Added
