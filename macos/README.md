@@ -75,7 +75,8 @@ Each tool is updated according to how it was installed:
   write it, `--no-self-update` leaves rustup itself to that manager.
 - CocoaPods installed with `gem install` is updated with the `gem` command of
   the Ruby named on the first line of its `pod` script, such as MacPorts'
-  `gem3.4` for MacPorts' `ruby3.4`. A per-user gem updates with
+  `gem3.4` for MacPorts' `ruby3.4`. Behind an rbenv, asdf, or mise shim, the
+  manager names the `pod` script it runs. A per-user gem updates with
   `--user-install`, and one in a Ruby you own, such as an rbenv or asdf Ruby,
   updates in place. Gems installed for every user are never updated with
   administrator rights; reinstalling with `gem install --user-install

@@ -717,6 +717,45 @@ test_cocoapods_in_a_ruby_the_caller_owns_updates_in_place() {
     assert_equal 'CocoaPods' "${PLANNED[*]}"
 }
 
+test_cocoapods_behind_a_version_manager_shim_updates_its_target() {
+    local output manager ruby_bin
+    make_fake_tool_root || return 1
+    ruby_bin="$HOME/.rbenv/versions/3.3.0/bin"
+    mkdir -p "$HOME/.rbenv/versions/3.3.0/lib/ruby/gems/3.3.0" || return 1
+    make_fake_ruby "$ruby_bin/ruby" "$HOME/.gem/ruby/3.3.0" "$HOME/.rbenv/versions/3.3.0/lib/ruby/gems/3.3.0" || return 1
+    make_fake_pod "$ruby_bin/pod" '/usr/bin/env ruby' || return 1
+    # The shim on PATH names bash, as rbenv's shims do, and rbenv answers
+    # which pod it runs.
+    make_fake_pod "$HOME/.rbenv/shims/pod" '/usr/bin/env bash' || return 1
+    manager="$FAKE_ROOT/rbenv"
+    {
+        printf '#!/bin/sh\n'
+        # shellcheck disable=SC2016  # written for the fake rbenv to expand
+        printf '[ "$1 $2" = "which pod" ] && printf "%%s\\n" %q\n' "$ruby_bin/pod"
+    } > "$manager" && chmod +x "$manager" || return 1
+    lookup_on_path() {
+        case "$1" in
+            pod) printf '%s\n' "$HOME/.rbenv/shims/pod" ;;
+            rbenv) printf '%s\n' "$FAKE_ROOT/rbenv" ;;
+            ruby) printf '%s\n' "$HOME/.rbenv/versions/3.3.0/bin/ruby" ;;
+            *) return 1 ;;
+        esac
+    }
+    reset_task_lists; DRY_RUN=1
+
+    run_self_updating_tool CocoaPods pod update_cocoapods > "$FAKE_ROOT/out" 2>&1
+    output="$(cat "$FAKE_ROOT/out")"
+    assert_contains "$output" "$(printf '%q %q' "$ruby_bin/ruby" "$ruby_bin/gem") update --no-document cocoapods" || return 1
+    assert_equal 'CocoaPods' "${PLANNED[*]}" || return 1
+
+    # A shim whose manager cannot be found is reported, not guessed at.
+    lookup_on_path() { [[ "$1" == pod ]] && printf '%s\n' "$HOME/.rbenv/shims/pod"; }
+    reset_task_lists
+    run_self_updating_tool CocoaPods pod update_cocoapods > "$FAKE_ROOT/out" 2>&1
+    assert_contains "$(cat "$FAKE_ROOT/out")" 'directly or through rbenv, asdf, or mise' || return 1
+    assert_equal 'CocoaPods (exit 1)' "${FAILED[*]}"
+}
+
 test_cocoapods_for_every_user_is_never_elevated() {
     local output ruby
     make_fake_tool_root || return 1
@@ -773,6 +812,7 @@ run_test 'a second, unused Homebrew is named in the summary' test_second_homebre
 run_test '--skip-self-updating-tools skips the tools' test_skip_self_updating_tools_option
 run_test 'a CocoaPods user gem updates with its own Ruby' test_cocoapods_user_gem_updates_with_its_own_ruby
 run_test 'CocoaPods in a Ruby the caller owns updates in place' test_cocoapods_in_a_ruby_the_caller_owns_updates_in_place
+run_test 'CocoaPods behind a version manager shim updates its target' test_cocoapods_behind_a_version_manager_shim_updates_its_target
 run_test 'CocoaPods installed for every user is never elevated' test_cocoapods_for_every_user_is_never_elevated
 run_test 'CocoaPods without a Ruby on its first line fails clearly' test_cocoapods_without_a_ruby_fails_clearly
 run_test 'CocoaPods from Homebrew or MacPorts is left to them' test_cocoapods_from_homebrew_or_macports_is_left_to_them

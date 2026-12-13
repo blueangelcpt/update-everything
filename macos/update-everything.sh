@@ -1345,21 +1345,50 @@ cocoapods_ruby() {
     printf '%s\n' "$interpreter"
 }
 
+# Version managers put a shim on PATH for each gem executable: a script that
+# runs whichever Ruby is selected, so its first line names no Ruby. The manager
+# says which pod script the shim runs, for the Ruby selected outside a project.
+
+# cocoapods_shim_target path
+cocoapods_shim_target() {
+    local home="${HOME:-/nonexistent}"
+    local manager tool target
+
+    case "$1" in
+        "${RBENV_ROOT:-$home/.rbenv}"/shims/pod) manager=rbenv ;;
+        "${ASDF_DATA_DIR:-$home/.asdf}"/shims/pod) manager=asdf ;;
+        "${MISE_DATA_DIR:-${XDG_DATA_HOME:-$home/.local/share}/mise}"/shims/pod) manager=mise ;;
+        *) return 1 ;;
+    esac
+    if ! tool="$(lookup_on_path "$manager")"; then
+        tool="${1%/shims/pod}/bin/$manager"
+        [[ -f "$tool" && -x "$tool" ]] || return 1
+    fi
+    target="$("$tool" which pod < /dev/null 2>/dev/null)" || return 1
+    target="${target%%$'\n'*}"
+    [[ "$target" == /* && -f "$target" ]] || return 1
+    resolve_path "$target" || printf '%s\n' "$target"
+}
+
 # update_cocoapods path resolved-path
 # A gem in the caller's own gem directory updates with --user-install, and one
 # in a Ruby the caller owns, such as an rbenv or asdf Ruby, updates in place.
 # Gems installed for every user are never updated with administrator rights.
 update_cocoapods() {
-    local ruby info gem user_dir gem_dir
+    local script="$2"
+    local ruby info gem user_dir gem_dir target
 
-    if ! ruby="$(cocoapods_ruby "$2")"; then
-        error "CocoaPods at $2 was not updated: its first line does not name a Ruby that could be found."
+    if target="$(cocoapods_shim_target "$1")"; then
+        script="$target"
+    fi
+    if ! ruby="$(cocoapods_ruby "$script")"; then
+        error "CocoaPods at $script was not updated: its first line does not name a Ruby that could be found, directly or through rbenv, asdf, or mise."
         return 1
     fi
     # The gem command, the per-user gem directory and the default gem
     # directory of that Ruby, one per line.
     if ! info="$("$ruby" -e 'require "rbconfig"; c = RbConfig::CONFIG; puts File.join(c["bindir"], c["ruby_install_name"].sub(/\Aruby/, "gem")), Gem.user_dir, Gem.dir' 2>/dev/null)"; then
-        error "CocoaPods at $2 was not updated: its Ruby, $ruby, did not run."
+        error "CocoaPods at $script was not updated: its Ruby, $ruby, did not run."
         return 1
     fi
     gem="${info%%$'\n'*}"
@@ -1367,12 +1396,12 @@ update_cocoapods() {
     user_dir="${info%%$'\n'*}"
     gem_dir="${info#*$'\n'}"
     if [[ ! -f "$gem" ]]; then
-        error "CocoaPods at $2 was not updated: its Ruby, $ruby, has no gem command at $gem."
+        error "CocoaPods at $script was not updated: its Ruby, $ruby, has no gem command at $gem."
         return 1
     fi
     user_dir="$(cd -P "$user_dir" 2>/dev/null && pwd)" || user_dir="${info%%$'\n'*}"
 
-    case "$2" in
+    case "$script" in
         "$user_dir"/*)
             run_command "$ruby" "$gem" update --user-install --no-document cocoapods < /dev/null
             ;;
@@ -1380,7 +1409,7 @@ update_cocoapods() {
             if [[ -d "$gem_dir" && -w "$gem_dir" ]]; then
                 run_command "$ruby" "$gem" update --no-document cocoapods < /dev/null
             else
-                error "CocoaPods at $2 was not updated: it is installed in $gem_dir, which you cannot write to, and gems are never updated with administrator rights. Installing it with \`gem install --user-install cocoapods\` lets this script update it."
+                error "CocoaPods at $script was not updated: it is installed in $gem_dir, which you cannot write to, and gems are never updated with administrator rights. Installing it with \`gem install --user-install cocoapods\` lets this script update it."
                 return 1
             fi
             ;;
