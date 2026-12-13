@@ -539,7 +539,8 @@ test_homebrew_found_off_path_on_both_architectures() {
     find_homebrew >/dev/null 2>&1 || return 1
     DRY_RUN=1; DO_CLEANUP=1; DO_GREEDY_CASKS=0
     output="$(update_homebrew 2>&1)" || return 1
-    assert_contains "$output" "$(printf '%q' "$APPLE_SILICON_HOMEBREW_PREFIX/bin/brew") upgrade"
+    # Homebrew 7 would otherwise stop to ask before upgrading.
+    assert_contains "$output" "env HOMEBREW_NO_ASK=1 $(printf '%q' "$APPLE_SILICON_HOMEBREW_PREFIX/bin/brew") upgrade"
 }
 
 test_macos_tool_package_managers() {

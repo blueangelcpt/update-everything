@@ -328,6 +328,7 @@ test_no_cleanup_disables_homebrew_automatic_cleanup() {
     DRY_RUN=1; DO_CLEANUP=0
     output="$(update_homebrew 2>&1)" || return 1
     assert_contains "$output" 'HOMEBREW_NO_INSTALL_CLEANUP=1' || return 1
+    assert_contains "$output" "env HOMEBREW_NO_ASK=1 HOMEBREW_NO_INSTALL_CLEANUP=1 $(printf '%q' "$BREW_COMMAND") upgrade" || return 1
     assert_not_contains "$output" 'brew cleanup'
 }
 
@@ -409,7 +410,7 @@ test_homebrew_off_path_is_updated_by_full_path() {
     assert_status 0 "$status" || return 1
     assert_contains "$output" 'Homebrew is not on PATH' || return 1
     assert_contains "$output" "$(printf '%q' "$LINUXBREW_PREFIX/bin/brew") update" || return 1
-    assert_contains "$output" "$(printf '%q' "$LINUXBREW_PREFIX/bin/brew") upgrade" || return 1
+    assert_contains "$output" "env HOMEBREW_NO_ASK=1 $(printf '%q' "$LINUXBREW_PREFIX/bin/brew") upgrade" || return 1
     assert_contains "$output" "$(printf '%q' "$LINUXBREW_PREFIX/bin/brew") cleanup" || return 1
     assert_contains "$output" '- Homebrew packages' || return 1
     if printf '%s\n' "$output" | grep -qx '  - Homebrew'; then

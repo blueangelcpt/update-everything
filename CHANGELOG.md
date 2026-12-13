@@ -15,6 +15,12 @@ All notable changes are documented here. The project uses one repository-wide
   administrator rights, and CocoaPods from Homebrew or MacPorts is left to
   them. The per-user gem directories are searched when `pod` is not on `PATH`.
 
+### Fixed
+
+- Stop Homebrew 7 from pausing the Linux and macOS scripts with "Do you want
+  to proceed with the upgrade? [y/n]": every `brew` command now runs with
+  `HOMEBREW_NO_ASK=1`, which earlier Homebrew releases ignore.
+
 ## [2.1.1] - 2026-12-12
 
 ### Added

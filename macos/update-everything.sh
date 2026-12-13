@@ -349,13 +349,13 @@ run_command() {
     "$@"
 }
 
+# Homebrew 7 asks before it upgrades unless HOMEBREW_NO_ASK is set, which
+# earlier releases ignore. A run that starts unattended has nobody to answer.
 run_brew_command() {
     if (( DO_CLEANUP )); then
-        run_command "$BREW_COMMAND" "$@"
-    elif (( DRY_RUN )); then
-        print_command env HOMEBREW_NO_INSTALL_CLEANUP=1 "$BREW_COMMAND" "$@"
+        run_command env HOMEBREW_NO_ASK=1 "$BREW_COMMAND" "$@"
     else
-        HOMEBREW_NO_INSTALL_CLEANUP=1 "$BREW_COMMAND" "$@"
+        run_command env HOMEBREW_NO_ASK=1 HOMEBREW_NO_INSTALL_CLEANUP=1 "$BREW_COMMAND" "$@"
     fi
 }
 
