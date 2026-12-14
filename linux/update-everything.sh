@@ -1004,16 +1004,25 @@ wp_cli_release_check_is_broken() {
 # Do what `wp cli update --yes` does, checking the download with the php that
 # runs wp instead: install the newest release `wp cli check-update` offers,
 # from WP-CLI's GitHub releases only, once its published SHA-512 hash matches
-# and it reports its version. The file is replaced in place, keeping its mode.
+# and it reports its version. Only the PHAR that wp reports running is
+# replaced, so a launcher script that runs a PHAR elsewhere is never
+# overwritten. The file is replaced in place, keeping its mode.
 install_wp_cli_release() {
     local tool="$1"
     local target="$2"
-    local url version download php status
+    local url version download staged php phar status
     local release_pattern='^https://github\.com/wp-cli/wp-cli/releases/download/v([0-9]+(\.[0-9]+)*)/wp-cli-[0-9.]+\.phar$'
 
     php="$(lookup_on_path php)" || return 1
     if ! have_system_command curl; then
         error "WP-CLI was not updated: its release has to be downloaded with curl, which is not installed in a trusted system directory."
+        return 1
+    fi
+
+    phar="$("$tool" --info < /dev/null 2>/dev/null)" || return 1
+    phar="$(printf '%s\n' "$phar" | sed -n 's|^WP_CLI phar path:[[:space:]]*phar://||p')"
+    if [[ -z "$phar" ]] || [[ "$(resolve_path "$phar")" != "$(resolve_path "$target")" ]]; then
+        error "WP-CLI at $target was not updated: it is not the PHAR that wp reports running${phar:+ ($phar)}, so it is left as it is."
         return 1
     fi
 
@@ -1030,22 +1039,27 @@ install_wp_cli_release() {
     version="${BASH_REMATCH[1]}"
 
     download="$(run_system_command mktemp "${target%/*}/.wp-cli-$version.XXXXXX")" || return 1
-    install_downloaded_wp_cli "$php" "$url" "$download" "$target" "$version"
-    status=$?
-    if (( status != 0 )); then
+    if ! staged="$(run_system_command mktemp "${target%/*}/.wp-cli-$version.XXXXXX")"; then
         run_system_command rm -f "$download"
-        return "$status"
+        return 1
     fi
+    install_downloaded_wp_cli "$php" "$url" "$download" "$staged" "$target" "$version"
+    status=$?
+    run_system_command rm -f "$download" "$staged"
+    (( status == 0 )) || return "$status"
     printf 'Success: Updated WP-CLI to %s.\n' "$version"
 }
 
-# install_downloaded_wp_cli php url download target version
+# install_downloaded_wp_cli php url download staged target version
+# The release is copied over a copy of the target, which keeps the target's
+# mode on any system, and that copy is moved over the target.
 install_downloaded_wp_cli() {
     local php="$1"
     local url="$2"
     local download="$3"
-    local target="$4"
-    local version="$5"
+    local staged="$4"
+    local target="$5"
+    local version="$6"
     local expected actual report status
 
     printf 'Downloading from %s...\n' "$url"
@@ -1069,8 +1083,9 @@ install_downloaded_wp_cli() {
     fi
     printf 'New version works. Proceeding to replace.\n'
 
-    run_system_command chmod --reference="$target" "$download" &&
-        run_system_command mv -f "$download" "$target"
+    run_system_command cp -p "$target" "$staged" &&
+        run_system_command cp "$download" "$staged" &&
+        run_system_command mv -f "$staged" "$target"
 }
 
 # run_wp_cli_update path resolved-path

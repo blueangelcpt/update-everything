@@ -671,16 +671,21 @@ test_start_up_banner() {
 }
 
 # A WP-CLI whose own release check cannot run, with a release on offer.
-# Nothing is fetched or run for real: wp prints the offer, curl is a stand-in
-# that serves a release which is a text file, and php prints the file it is
-# asked to run, so the release reports its own version.
+# Nothing is fetched or run for real: wp prints the offer and the PHAR it
+# reports running, curl is a stand-in that serves a release which is a text
+# file, and php prints the file it is asked to run, so the release reports its
+# own version.
+# The stand-ins are called by the script under test.
+# shellcheck disable=SC2317
 make_fake_wp_cli_release() {
     local release_hash
 
     make_fake_tool_root || return 1
     WP="$LOCAL_PREFIX/bin/wp"
-    printf '#!/bin/sh\n[ "$*" = "cli check-update --field=package_url" ] || exit 99\ncat "%s/offer"\n' "$FAKE_ROOT" > "$WP" &&
+    # shellcheck disable=SC2016 # Expanded by the fake wp.
+    printf '#!/bin/sh\ncase "$*" in\n"cli check-update --field=package_url") cat "%s/offer" ;;\n--info) printf "WP_CLI phar path:\\tphar://%%s\\n" "$(cat "%s/phar")" ;;\n*) exit 99 ;;\nesac\n' "$FAKE_ROOT" "$FAKE_ROOT" > "$WP" &&
         chmod 750 "$WP" || return 1
+    printf '%s\n' "$WP" > "$FAKE_ROOT/phar"
     # shellcheck disable=SC2016 # Expanded by the fake php.
     printf '#!/bin/sh\n[ "$2" = --info ] || exit 99\ncat "$1"\n' > "$FAKE_ROOT/php" &&
         chmod +x "$FAKE_ROOT/php" || return 1
@@ -763,6 +768,13 @@ test_wp_cli_release_from_elsewhere_is_never_fetched() {
     [[ ! -e "$FAKE_ROOT/fetched" ]] || fail 'the offer was fetched'
 }
 
+test_wp_cli_launcher_for_a_phar_elsewhere_is_not_replaced() {
+    make_fake_wp_cli_release || return 1
+    printf '%s\n' "$FAKE_ROOT/share/wp-cli.phar" > "$FAKE_ROOT/phar"
+    expect_wp_cli_release_refused 'it is not the PHAR that wp reports running' || return 1
+    [[ ! -e "$FAKE_ROOT/fetched" ]] || fail 'a release was fetched'
+}
+
 test_wp_cli_at_the_latest_version_is_left_alone() {
     local output
     make_fake_wp_cli_release || return 1
@@ -773,6 +785,8 @@ test_wp_cli_at_the_latest_version_is_left_alone() {
     [[ ! -e "$FAKE_ROOT/fetched" ]] || fail 'a release was fetched'
 }
 
+# The stand-ins are called by the script under test.
+# shellcheck disable=SC2317
 test_wp_cli_updates_itself_when_its_check_can_run() {
     local output
     make_fake_wp_cli_release || return 1
@@ -821,6 +835,7 @@ run_test 'WP-CLI checks a release with the php running it' test_wp_cli_release_i
 run_test 'a WP-CLI release with a wrong hash is not installed' test_wp_cli_release_with_a_wrong_hash_is_not_installed
 run_test 'a WP-CLI release not reporting its version is not installed' test_wp_cli_release_not_reporting_its_version_is_not_installed
 run_test 'a WP-CLI release from elsewhere is never fetched' test_wp_cli_release_from_elsewhere_is_never_fetched
+run_test 'a WP-CLI launcher for a PHAR elsewhere is not replaced' test_wp_cli_launcher_for_a_phar_elsewhere_is_not_replaced
 run_test 'WP-CLI at the latest version is left alone' test_wp_cli_at_the_latest_version_is_left_alone
 run_test 'WP-CLI updates itself when its own check can run' test_wp_cli_updates_itself_when_its_check_can_run
 run_self_updating_tool_tests

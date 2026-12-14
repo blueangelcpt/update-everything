@@ -516,7 +516,9 @@ Each tool is updated according to how it was installed:
   release with the bare PHP executable, which lacks Phar, and reports it as
   "broken". The script then installs the release `wp cli check-update` offers
   itself, from WP-CLI's GitHub releases only, after its published SHA-512 hash
-  matches and it runs under that `php`, keeping the file's mode. `curl` must be
+  matches and it runs under that `php`, keeping the file's mode. Only the
+  PHAR that wp reports running is replaced, never a launcher script in front of
+  it. `curl` must be
   installed in a trusted system directory.
 - A Composer or WP-CLI installed for all users, where root owns the file and
   every directory above it and you can write none of them, updates through
