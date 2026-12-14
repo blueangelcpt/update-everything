@@ -979,10 +979,134 @@ update_composer() {
     fi
 }
 
+# WP-CLI checks a release it has downloaded by running it with PHP_BINARY, the
+# PHP executable itself, in an empty environment. That PHP gets none of the
+# options, environment or php.ini that the php running wp may depend on: when
+# that php is a wrapper that loads its extensions with -n and -d options, as a
+# PHP unpacked into the home directory may be, the check runs a PHP without
+# Phar and reports every release as broken. Succeed when that is so, judged by
+# starting the executable the same way, and fail when the check can work or
+# the php cannot be asked.
+wp_cli_release_check_is_broken() {
+    local php answer
+
+    php="$(lookup_on_path php)" || return 1
+    # shellcheck disable=SC2016 # PHP code, expanded by PHP.
+    answer="$("$php" -r '
+        $null = array(1 => array("file", "/dev/null", "w"), 2 => array("file", "/dev/null", "w"));
+        $check = proc_open(escapeshellarg(PHP_BINARY) . " -r " . escapeshellarg("exit(class_exists(\"Phar\") ? 0 : 3);"), $null, $pipes, null, array());
+        echo ($check !== false && proc_close($check) === 0) ? "works" : "broken";
+    ' 2>/dev/null)" || return 1
+    [[ "$answer" == broken ]]
+}
+
+# install_wp_cli_release path resolved-path
+# Do what `wp cli update --yes` does, checking the download with the php that
+# runs wp instead: install the newest release `wp cli check-update` offers,
+# from WP-CLI's GitHub releases only, once its published SHA-512 hash matches
+# and it reports its version. Only the PHAR that wp reports running is
+# replaced, so a launcher script that runs a PHAR elsewhere is never
+# overwritten. The file is replaced in place, keeping its mode.
+install_wp_cli_release() {
+    local tool="$1"
+    local target="$2"
+    local url version download staged php phar status
+    local release_pattern='^https://github\.com/wp-cli/wp-cli/releases/download/v([0-9]+(\.[0-9]+)*)/wp-cli-[0-9.]+\.phar$'
+
+    php="$(lookup_on_path php)" || return 1
+    if ! have_system_command curl; then
+        error "WP-CLI was not updated: its release has to be downloaded with curl, which is not installed in a trusted system directory."
+        return 1
+    fi
+
+    phar="$("$tool" --info < /dev/null 2>/dev/null)" || return 1
+    phar="$(printf '%s\n' "$phar" | sed -n 's|^WP_CLI phar path:[[:space:]]*phar://||p')"
+    if [[ -z "$phar" ]] || [[ "$(resolve_path "$phar")" != "$(resolve_path "$target")" ]]; then
+        error "WP-CLI at $target was not updated: it is not the PHAR that wp reports running${phar:+ ($phar)}, so it is left as it is."
+        return 1
+    fi
+
+    url="$("$tool" cli check-update --field=package_url < /dev/null)" || return 1
+    url="${url%%$'\n'*}"
+    if [[ ! "$url" =~ $release_pattern ]]; then
+        if [[ "$url" == *"latest version"* ]]; then
+            printf '%s\n' "$url"
+            return 0
+        fi
+        error "WP-CLI offered an update from an unexpected address, which was not downloaded: $url"
+        return 1
+    fi
+    version="${BASH_REMATCH[1]}"
+
+    download="$(run_system_command mktemp "${target%/*}/.wp-cli-$version.XXXXXX")" || return 1
+    if ! staged="$(run_system_command mktemp "${target%/*}/.wp-cli-$version.XXXXXX")"; then
+        run_system_command rm -f "$download"
+        return 1
+    fi
+    install_downloaded_wp_cli "$php" "$url" "$download" "$staged" "$target" "$version"
+    status=$?
+    run_system_command rm -f "$download" "$staged"
+    (( status == 0 )) || return "$status"
+    printf 'Success: Updated WP-CLI to %s.\n' "$version"
+}
+
+# install_downloaded_wp_cli php url download staged target version
+# The release is copied over a copy of the target, which keeps the target's
+# mode on any system, and that copy is moved over the target.
+install_downloaded_wp_cli() {
+    local php="$1"
+    local url="$2"
+    local download="$3"
+    local staged="$4"
+    local target="$5"
+    local version="$6"
+    local expected actual report status
+
+    printf 'Downloading from %s...\n' "$url"
+    expected="$(run_system_command curl -fsSL --proto '=https' "$url.sha512")" || return 1
+    expected="${expected%%[[:space:]]*}"
+    run_system_command curl -fsSL --proto '=https' -o "$download" "$url" || return 1
+    actual="$(run_system_command sha512sum "$download")" || return 1
+    actual="${actual%%[[:space:]]*}"
+    if [[ ! "$expected" =~ ^[0-9a-f]{128}$ || "$actual" != "$expected" ]]; then
+        error "The WP-CLI $version download does not match its published SHA-512 hash, so it was not installed."
+        return 1
+    fi
+    printf 'sha512 hash verified: %s\n' "$actual"
+
+    report="$("$php" "$download" --info < /dev/null 2>&1)"
+    status=$?
+    if (( status != 0 )) || [[ "$report" != *"WP-CLI version:"*"$version"* ]]; then
+        printf '%s\n' "$report" >&2
+        error "The downloaded WP-CLI $version did not run with $php, so it was not installed."
+        return 1
+    fi
+    printf 'New version works. Proceeding to replace.\n'
+
+    run_system_command cp -p "$target" "$staged" &&
+        run_system_command cp "$download" "$staged" &&
+        run_system_command mv -f "$staged" "$target"
+}
+
+# run_wp_cli_update path resolved-path
+run_wp_cli_update() {
+    if ! wp_cli_release_check_is_broken; then
+        run_command "$1" cli update --yes
+        return
+    fi
+
+    info "WP-CLI checks new releases with the PHP executable alone, which cannot run them here because the php that runs wp loads Phar itself; checking the release with that php instead."
+    if (( DRY_RUN )); then
+        print_command "$1" cli check-update --field=package_url
+        return 0
+    fi
+    install_wp_cli_release "$1" "$2"
+}
+
 # update_wp_cli path resolved-path
 update_wp_cli() {
     if tool_is_writable "$2"; then
-        run_command "$1" cli update --yes
+        run_wp_cli_update "$1" "$2"
     elif tool_is_root_owned "$2"; then
         require_system_php WP-CLI || return 1
         as_root env PATH="$SYSTEM_COMMAND_PATH" "$2" cli update --yes --allow-root

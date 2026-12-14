@@ -670,6 +670,138 @@ test_start_up_banner() {
     check_start_up_banner 'Ubuntu 24.04 LTS'
 }
 
+# A WP-CLI whose own release check cannot run, with a release on offer.
+# Nothing is fetched or run for real: wp prints the offer and the PHAR it
+# reports running, curl is a stand-in that serves a release which is a text
+# file, and php prints the file it is asked to run, so the release reports its
+# own version.
+# The stand-ins are called by the script under test.
+# shellcheck disable=SC2317
+make_fake_wp_cli_release() {
+    local release_hash
+
+    make_fake_tool_root || return 1
+    WP="$LOCAL_PREFIX/bin/wp"
+    # shellcheck disable=SC2016 # Expanded by the fake wp.
+    printf '#!/bin/sh\ncase "$*" in\n"cli check-update --field=package_url") cat "%s/offer" ;;\n--info) printf "WP_CLI phar path:\\tphar://%%s\\n" "$(cat "%s/phar")" ;;\n*) exit 99 ;;\nesac\n' "$FAKE_ROOT" "$FAKE_ROOT" > "$WP" &&
+        chmod 750 "$WP" || return 1
+    printf '%s\n' "$WP" > "$FAKE_ROOT/phar"
+    # shellcheck disable=SC2016 # Expanded by the fake php.
+    printf '#!/bin/sh\n[ "$2" = --info ] || exit 99\ncat "$1"\n' > "$FAKE_ROOT/php" &&
+        chmod +x "$FAKE_ROOT/php" || return 1
+    printf 'https://github.com/wp-cli/wp-cli/releases/download/v3.0.1/wp-cli-3.0.1.phar\n' > "$FAKE_ROOT/offer"
+    printf 'WP-CLI version:\t3.0.1\n' > "$FAKE_ROOT/release"
+    release_hash="$(sha512sum "$FAKE_ROOT/release")" || return 1
+    printf '%s  wp-cli-3.0.1.phar\n' "${release_hash%% *}" > "$FAKE_ROOT/release.sha512"
+
+    eval "original_$(declare -f run_system_command)"
+    run_system_command() {
+        local output="" url=""
+        if [[ "$1" != curl ]]; then
+            original_run_system_command "$@"
+            return
+        fi
+        shift
+        while (( $# )); do
+            case "$1" in
+                -o) output="$2"; shift 2 ;;
+                *)  url="$1"; shift ;;
+            esac
+        done
+        printf '%s\n' "$url" >> "$FAKE_ROOT/fetched"
+        case "$url" in
+            *.sha512) cat "$FAKE_ROOT/release.sha512" ;;
+            *)        cp "$FAKE_ROOT/release" "$output" ;;
+        esac
+    }
+    have_system_command() { [[ "$1" == curl ]]; }
+    lookup_on_path() { [[ "$1" == php ]] && printf '%s\n' "$FAKE_ROOT/php"; }
+    wp_cli_release_check_is_broken() { return 0; }
+    reset_task_lists; DRY_RUN=0
+}
+
+test_wp_cli_release_is_checked_with_the_php_running_it() {
+    local output
+    make_fake_wp_cli_release || return 1
+
+    output="$(update_wp_cli "$WP" "$WP" 2>&1)" || { fail "$output"; return 1; }
+    assert_contains "$output" 'sha512 hash verified' || return 1
+    assert_contains "$output" 'Success: Updated WP-CLI to 3.0.1.' || return 1
+    assert_equal "$(cat "$FAKE_ROOT/release")" "$(cat "$WP")" || return 1
+    assert_equal 750 "$(stat -c %a "$WP")" || return 1
+    assert_equal wp "$(ls -A "$LOCAL_PREFIX/bin")"
+}
+
+# expect_wp_cli_release_refused message
+# Run the update, and check that it failed with the message and left the tool
+# and its directory as they were.
+expect_wp_cli_release_refused() {
+    local original output status
+    original="$(cat "$WP")"
+
+    output="$(update_wp_cli "$WP" "$WP" 2>&1)"; status=$?
+    assert_status 1 "$status" || return 1
+    assert_contains "$output" "$1" || return 1
+    assert_equal "$original" "$(cat "$WP")" || return 1
+    assert_equal wp "$(ls -A "$LOCAL_PREFIX/bin")"
+}
+
+test_wp_cli_release_with_a_wrong_hash_is_not_installed() {
+    make_fake_wp_cli_release || return 1
+    printf '%0128d  wp-cli-3.0.1.phar\n' 0 > "$FAKE_ROOT/release.sha512"
+    expect_wp_cli_release_refused 'does not match its published SHA-512 hash'
+}
+
+test_wp_cli_release_not_reporting_its_version_is_not_installed() {
+    local release_hash
+    make_fake_wp_cli_release || return 1
+    printf 'WP-CLI version:\t2.12.0\n' > "$FAKE_ROOT/release"
+    release_hash="$(sha512sum "$FAKE_ROOT/release")" || return 1
+    printf '%s\n' "${release_hash%% *}" > "$FAKE_ROOT/release.sha512"
+    expect_wp_cli_release_refused "did not run with $FAKE_ROOT/php"
+}
+
+test_wp_cli_release_from_elsewhere_is_never_fetched() {
+    make_fake_wp_cli_release || return 1
+    printf 'https://example.com/wp-cli-3.0.1.phar\n' > "$FAKE_ROOT/offer"
+    expect_wp_cli_release_refused 'unexpected address' || return 1
+    [[ ! -e "$FAKE_ROOT/fetched" ]] || fail 'the offer was fetched'
+}
+
+test_wp_cli_launcher_for_a_phar_elsewhere_is_not_replaced() {
+    make_fake_wp_cli_release || return 1
+    printf '%s\n' "$FAKE_ROOT/share/wp-cli.phar" > "$FAKE_ROOT/phar"
+    expect_wp_cli_release_refused 'it is not the PHAR that wp reports running' || return 1
+    [[ ! -e "$FAKE_ROOT/fetched" ]] || fail 'a release was fetched'
+}
+
+test_wp_cli_at_the_latest_version_is_left_alone() {
+    local output
+    make_fake_wp_cli_release || return 1
+    printf 'Success: WP-CLI is at the latest version.\n' > "$FAKE_ROOT/offer"
+
+    output="$(update_wp_cli "$WP" "$WP" 2>&1)" || { fail "$output"; return 1; }
+    assert_contains "$output" 'WP-CLI is at the latest version.' || return 1
+    [[ ! -e "$FAKE_ROOT/fetched" ]] || fail 'a release was fetched'
+}
+
+# The stand-ins are called by the script under test.
+# shellcheck disable=SC2317
+test_wp_cli_updates_itself_when_its_check_can_run() {
+    local output
+    make_fake_wp_cli_release || return 1
+    wp_cli_release_check_is_broken() { return 1; }
+    DRY_RUN=1
+
+    output="$(update_wp_cli "$WP" "$WP" 2>&1)" || return 1
+    assert_contains "$output" "[DRY-RUN] $(printf '%q' "$WP") cli update --yes" || return 1
+
+    wp_cli_release_check_is_broken() { return 0; }
+    output="$(update_wp_cli "$WP" "$WP" 2>&1)" || return 1
+    assert_contains "$output" "cli check-update --field=package_url" || return 1
+    assert_not_contains "$output" 'cli update --yes'
+}
+
 run_test 'help and version output' test_help_and_version
 run_test 'invalid option and unsupported platform' test_invalid_option_and_platform
 run_test 'whole-script root execution is refused' test_root_execution_is_refused
@@ -699,6 +831,13 @@ run_test 'SIGTERM prints the summary and exits 143' test_sigterm_prints_summary_
 run_test 'start-up banner forms, alignment and colour' test_start_up_banner
 run_test 'Linux tools are attributed to their package manager' test_linux_tool_package_managers
 run_test '--skip-self-updating-tools skips the tools' test_skip_self_updating_tools_option
+run_test 'WP-CLI checks a release with the php running it' test_wp_cli_release_is_checked_with_the_php_running_it
+run_test 'a WP-CLI release with a wrong hash is not installed' test_wp_cli_release_with_a_wrong_hash_is_not_installed
+run_test 'a WP-CLI release not reporting its version is not installed' test_wp_cli_release_not_reporting_its_version_is_not_installed
+run_test 'a WP-CLI release from elsewhere is never fetched' test_wp_cli_release_from_elsewhere_is_never_fetched
+run_test 'a WP-CLI launcher for a PHAR elsewhere is not replaced' test_wp_cli_launcher_for_a_phar_elsewhere_is_not_replaced
+run_test 'WP-CLI at the latest version is left alone' test_wp_cli_at_the_latest_version_is_left_alone
+run_test 'WP-CLI updates itself when its own check can run' test_wp_cli_updates_itself_when_its_check_can_run
 run_self_updating_tool_tests
 
 finish_tests

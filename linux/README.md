@@ -87,6 +87,16 @@ Each tool is updated according to how it was installed:
   the distribution's own packages, which own `/usr` outside `/usr/local`) is
   left to that manager and listed as skipped.
 - A copy whose file and directory you can write updates itself as you.
+- When the `php` that runs WP-CLI is a wrapper that loads Phar
+  itself, such as a PHP unpacked into your home directory and started with
+  `-n` and `-d extension=...`, `wp cli update` cannot work: it checks each new
+  release with the bare PHP executable, which lacks Phar, and reports it as
+  "broken". The script then installs the release `wp cli check-update` offers
+  itself, from WP-CLI's GitHub releases only, after its published SHA-512 hash
+  matches and it runs under that `php`, keeping the file's mode. Only the
+  PHAR that wp reports running is replaced, never a launcher script in front of
+  it. `curl` must be
+  installed in a trusted system directory.
 - A Composer or WP-CLI installed for all users, where root owns the file and
   every directory above it and you can write none of them, updates through
   `sudo` or `doas`. It runs with `COMPOSER_ALLOW_SUPERUSER=1` or

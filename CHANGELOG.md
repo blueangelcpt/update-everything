@@ -17,6 +17,15 @@ All notable changes are documented here. The project uses one repository-wide
 
 ### Fixed
 
+- Update WP-CLI on Linux when the `php` that runs it is a wrapper that loads
+  Phar with `-n` and `-d` options, such as a PHP unpacked into the home
+  directory. `wp cli update` checks each download with the bare PHP executable,
+  in an empty environment, so it failed with "The downloaded PHAR is broken".
+  The script now spots this and installs the release `wp cli check-update`
+  offers itself: only from WP-CLI's GitHub releases, only once its published
+  SHA-512 hash matches and it reports that version under the same `php`, only
+  over the PHAR that wp reports running, and keeping the file's mode. Every other WP-CLI still updates with
+  `wp cli update`.
 - Stop Homebrew 7 from pausing the Linux and macOS scripts with "Do you want
   to proceed with the upgrade? [y/n]": every `brew` command now runs with
   `HOMEBREW_NO_ASK=1`, which earlier Homebrew releases ignore.
